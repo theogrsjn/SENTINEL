@@ -2,5 +2,9 @@ data/
 runs/
 *.pt
 *.onnx
+*.engine
 __pycache__/
 .venv/
+.ipynb_checkpoints/
+.env
+experiments/**/weights/
