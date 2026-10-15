@@ -1,0 +1,30 @@
+# Paramètres de la ré-identification (phase 3).
+
+model:
+  backbone: osnet_x1_0       # à confirmer dans la documentation de torchreid ; alternatives : ResNet50, ViT
+  embedding_dim: null        # à lire dans le modèle choisi
+  pretrained: true
+
+training:
+  loss: null                 # identification | triplet | les deux
+  epochs: null
+  batch: null
+  input_size: null           # hauteur, largeur des recadrages (à décider)
+  seed: 42
+
+crop_filter:                 # quelles détections méritent un embedding (section 5 du guide)
+  min_confidence: null
+  min_box_height_px: null
+  reject_truncated_by_border: true
+
+tracklet:
+  aggregation: mean          # mean | top_k
+  top_k: null
+  lost_after_s: null         # délai sans détection au bout duquel une piste est terminée = un passage
+
+matching:
+  similarity_threshold: null # à CALIBRER sur validation (courbe ROC), pas à fixer au hasard
+
+alert_rule:
+  min_passages: 3
+  window_minutes: 30
