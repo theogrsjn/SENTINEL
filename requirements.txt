@@ -1,2 +1,13 @@
+# Installer d'abord PyTorch avec CUDA (voir docs/guide/00-demarrage.md), puis : pip install -r requirements.txt
 ultralytics
 opencv-python
+numpy
+pandas
+pyyaml
+tqdm
+matplotlib
+scikit-learn
+pytest
+# Phase 2 (évaluation du suivi)  : pip install git+https://github.com/JonathonLuiten/TrackEval.git
+# Phase 3 (Re-ID)                : pip install git+https://github.com/KaiyangZhou/deep-person-reid.git
+# Phase 3 (index de similarité)  : pip install faiss-cpu   (faiss-gpu n'existe pas sur Windows ; l'exact CPU suffit)

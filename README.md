@@ -359,23 +359,24 @@ L'objectif opérationnel étant de **ne pas saturer les opérateurs**, le systè
 
 ## 12. Structure du dépôt
 
-Structure cible (à créer au fil du projet) :
+Structure en place (phases 0 à 3). Les modules des phases 4 à 6 (`crowd/`, `optimization/`, `pipeline/`, `dashboard/`) seront ajoutés dans `sentinel/` au moment voulu. Le détail et les consignes de chaque phase sont dans [docs/guide](docs/guide/README.md).
 
 ```
 SENTINEL/
-├── configs/              # Configurations YAML des expériences et des alertes
-├── data/                 # Scripts de téléchargement / conversion (données non versionnées)
-├── detection/            # Entraînement et inférence des détecteurs
-├── tracking/             # Intégration des trackers multi-objets
-├── reid/                 # Modèles Re-ID, index FAISS, règles de passage
-├── crowd/                # Modèles de densité et détection d'anomalies
-├── optimization/         # Export ONNX / TensorRT, quantification, benchmarks
-├── pipeline/             # Orchestration de bout en bout, bus d'événements
-├── dashboard/            # Interface de supervision
-├── eval/                 # Scripts de métriques et protocole
-├── experiments/          # Résultats, logs, figures
-├── notebooks/            # Explorations et analyses
-├── docs/                 # Rapport, protocole, notes
+├── configs/              # Paramètres : chemins, données, détection, suivi, Re-ID
+├── sentinel/             # Code de l'équipe
+│   ├── data/             # Conversion et découpage des datasets (phase 1)
+│   ├── detection/        # Entraînement et évaluation des détecteurs (phase 2)
+│   ├── tracking/         # Suivi multi-objets (phase 2)
+│   ├── reid/             # Embeddings, index FAISS, règle de passages (phase 3)
+│   ├── eval/             # Métriques et protocole commun
+│   └── utils/            # Config, graine, chronométrage
+├── scripts/              # Points d'entrée en ligne de commande
+├── splits/               # Listes train / val / test (versionnées)
+├── experiments/          # Résultats (CSV versionnés, poids ignorés)
+├── notebooks/            # Explorations
+├── tests/                # Tests unitaires
+├── docs/                 # Guides et rapports
 └── README.md
 ```
 
