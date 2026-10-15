@@ -1,0 +1,14 @@
+# Paramètres des expériences de suivi (phase 2).
+
+detector: null          # chemin des poids du détecteur retenu à l'issue de la comparaison
+
+trackers:
+  - bytetrack           # référence
+  - botsort             # cible
+
+sequences:
+  eval: []              # séquences de VALIDATION uniquement (voir splits/)
+
+# Seuils à régler UNE FOIS sur la validation, jamais sur le test :
+# track_high_thresh, track_low_thresh, new_track_thresh, track_buffer, match_thresh
+tracker_params: {}
