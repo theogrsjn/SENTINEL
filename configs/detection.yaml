@@ -1,0 +1,23 @@
+# Paramètres des expériences de détection (phase 2).
+# RÈGLE : tout ce qui est ici reste IDENTIQUE entre les modèles comparés, sauf la variable de l'expérience.
+
+models:
+  - yolo26n
+  - yolo26s       # candidat principal
+  - yolo26m
+  - rtdetr        # à préciser : variante exacte (voir la documentation Ultralytics)
+
+training:
+  epochs: null        # à fixer
+  batch: null         # à adapter à la mémoire de la RTX 3060 (12 Go)
+  imgsz: 640
+  workers: 2          # Windows : commencer bas
+  seed: 42
+
+resolution_study:     # expérience E2
+  imgsz: [320, 640, 960, 1280]
+
+latency:
+  n_warmup: 10
+  n_runs: 100
+  batch_size: 1

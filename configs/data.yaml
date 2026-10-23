@@ -1,0 +1,35 @@
+# Description des datasets utilisés aux phases 1 à 3.
+# À COMPLÉTER par l'équipe au fur et à mesure (chemins relatifs à data_root de paths.yaml).
+
+datasets:
+  mot17:
+    path: "MOT17"
+    task: tracking_detection
+    note: "3 versions par séquence (DPM/FRCNN/SDP) = mêmes images. N'en garder qu'une."
+  mot20:
+    path: "MOT20"
+    task: tracking_detection
+    note: "scènes très denses"
+  cityflow:
+    path: null            # à renseigner une fois l'accès obtenu
+    task: [detection, reid]
+  veri776:
+    path: null
+    task: reid
+    note: "utiliser les découpages officiels train / requêtes / galerie"
+  aic_track2:
+    path: null
+    task: reid
+
+classes:
+  # À TRANCHER ET JUSTIFIER : classes COCO person=0, car=2, bus=5, truck=7.
+  # Exemple de questions : fusionner car/bus/truck en "vehicle" ? garder "person" ?
+  names: []
+
+evaluation:
+  # À FIGER avant la phase 2 (voir docs/guide/01-phase1-donnees.md, section 4)
+  imgsz: null
+  conf_threshold: null
+  iou_threshold_map: null
+  reference_gpu: "RTX 3060"
+  reference_precision: null     # fp32 / fp16
