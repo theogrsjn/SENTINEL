@@ -1,8 +1,0 @@
-# Chemins communs. Les datasets sont hors du dépôt (trop lourds, licences).
-# Surcharge possible avec la variable d'environnement SENTINEL_DATA.
-data_root: "Z:/SentinelVision/datasets"       # disque partagé de l'équipe
-processed_root: "Z:/SentinelVision/processed" # versions converties (format YOLO, etc.)
-splits_dir: "splits"                          # listes train/val/test, VERSIONNÉES dans git
-runs_dir: "runs"                              # sorties d'entraînement (ignoré par git)
-results_dir: "experiments/results"            # CSV de résultats (versionnés)
-seed: 42
