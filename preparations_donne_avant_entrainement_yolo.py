@@ -1,7 +1,6 @@
 from ultralytics import YOLO
 from pathlib import Path
 import cv2, numpy as np, yaml
-from sklearn.model_selection import train_test_split
 
 
 chemin_datasets= Path(r"Z:\SentinelVision\datasets")
@@ -46,16 +45,41 @@ def lister_sequences():
     return sequences
 
 def separer_train_val_test(sequences): 
+    proportions = {"train": 0.6, "val": 0.2, "test": 0.2}
+    sequences_par_classe = {}
+    for sequence in sequences:
+        nombre_annotations = len(lire_gt(sequence["fichier_gt"], sequence["nom_dataset"]))
+        sequences_par_classe.setdefault(sequence["classe"], []).append((sequence, nombre_annotations))
 
-    dataset_des_sequences=[]
-    for sequence in sequences : 
-        dataset_des_sequences.append(sequence["nom_dataset"]) #append ajoute à la fin d'une liste. Ici on ajoute le nom du dataset de chaque séquence à la liste dataset_des_sequences.
-    sequences_train, sequences_test =  train_test_split(sequences,test_size=0.2, stratify=dataset_des_sequences, random_state=42)
-    dataset_train=[]
-    for seq in sequences_train : 
-        dataset_train.append(seq["nom_dataset"])
-    sequences_train, sequences_val = train_test_split(sequences_train, test_size=0.25, stratify=dataset_train, random_state=42)
-    return {"train": sequences_train, "val": sequences_val, "test": sequences_test}
+    sequences_par_split = {split: [] for split in proportions}
+    for sequences_classe in sequences_par_classe.values():
+        sequences_classe.sort(key=lambda element: (-element[1], element[0]["nom_sequence"]))
+        total_annotations = sum(nombre for _, nombre in sequences_classe)
+        annotations_cible = {
+            split: total_annotations * proportion
+            for split, proportion in proportions.items()
+        }
+        annotations_par_split = {split: 0 for split in proportions}
+
+        for index, (sequence, nombre_annotations) in enumerate(sequences_classe):
+            splits_vides = [
+                split for split in proportions
+                if not any(seq["classe"] == sequence["classe"] for seq in sequences_par_split[split])
+            ]
+            sequences_restantes = len(sequences_classe) - index
+            splits_candidats = splits_vides if sequences_restantes == len(splits_vides) else list(proportions)
+
+            def cout_ajout(split):
+                cible = max(annotations_cible[split], 1)
+                avant = annotations_par_split[split]
+                apres = avant + nombre_annotations
+                return ((apres - cible) / cible) ** 2 - ((avant - cible) / cible) ** 2
+
+            meilleur_split = min(splits_candidats, key=cout_ajout)
+            sequences_par_split[meilleur_split].append(sequence)
+            annotations_par_split[meilleur_split] += nombre_annotations
+
+    return sequences_par_split
 
 #fonction qui permet de lire les fichiers gt.txt et de garder uniquement les annotations qui nous intéressent (confiance=1 et classe=1 pour les datasets MOT). On ne 
 #garde pas les annotations avec une confiance de 0 car elles sont considérées comme bruitées par les annotateurs eux-mêmes.
