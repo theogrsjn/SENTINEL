@@ -1,0 +1,14 @@
+# Sentinel Vision Demo — Python 3.10 à 3.12
+# Installer d'abord PyTorch adapté à la carte graphique : https://pytorch.org/get-started/locally/
+#   ex. : pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# Version d'Ultralytics : utiliser celle indiquée dans manifest.json (environnement_creation.ultralytics)
+ultralytics>=8.4.220
+PySide6>=6.6
+opencv-python>=4.9
+numpy>=1.26
+scipy>=1.11
+pyyaml>=6.0
+lap>=0.5.12
+psutil>=5.9
+nvidia-ml-py>=12.535
+pytest>=8.0

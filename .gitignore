@@ -1,10 +1,18 @@
-/data/
-runs/
+# environnements et caches
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.idea/
+.env
+
+# poids et sorties d'entraînement
 *.pt
 *.onnx
 *.engine
-__pycache__/
-.venv/
-.ipynb_checkpoints/
-.env
-experiments/**/weights/
+runs/
+
+# produits par les notebooks et les scripts de construction
+sentinel_demo/sentinel_demo_pack*
+sentinel_demo/dist/
+sentinel_demo/build_exe/
+sentinel_demo/exe/sentinel.ico

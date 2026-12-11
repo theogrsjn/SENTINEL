@@ -1,0 +1,13 @@
+# docker compose up -d --build   (dans serveur_fichiers/, sur le serveur)
+# Le dossier ./donnees (préparé par publier.py) est monté en lecture seule : publier = remplacer son contenu,
+# sans reconstruire l'image.
+services:
+  sentinel-fichiers:
+    build: .
+    image: sentinel-fichiers
+    container_name: sentinel-fichiers
+    restart: unless-stopped
+    volumes:
+      - ./donnees:/srv/sentinel:ro
+    ports:
+      - "8080:80"   # le proxy HTTPS (Caddy, Traefik, nginx…) renvoie sentinnel.corextension.fr vers ce port
