@@ -13,7 +13,7 @@ notebooks/
   pipeline/        chaîne complète, à lancer dans l'ordre sur Google Colab (01 → 07)
   annotation/      ré-annotation du jeu D35 à la main, répartie entre les membres
   experiences/     essais d'entraînement et variantes comparées en cours de projet
-sentinel_demo/     le logiciel SentinelVision 1.0.0 (Windows, PySide6) et son lanceur .exe
+sentinel_demo/     le logiciel SentinelVision 1.2.0 (Windows, PySide6) et son lanceur .exe
 serveur_fichiers/  serveur nginx (Docker) qui met l'application, les modèles et les vidéos à disposition
 ```
 
@@ -23,7 +23,7 @@ serveur_fichiers/  serveur nginx (Docker) qui met l'application, les modèles et
 |---|---|
 | `01_importer_datasets`, `01b_importer_nouveaux_datasets` | téléchargement des jeux publics (MOT17, MOT20, CityFlow, KITTI, BDD100K, DanceTrack, Synthehicle…) |
 | `02_preparer_fusionner` | conversion au format YOLO, 2 classes (personne, véhicule), découpage par séquence et par caméra |
-| `03_entrainement_yolo26s` | entraînement des détecteurs YOLO26 s / m / l en 1 280 px |
+| `03_entrainement_yolo26s` | entraînement des détecteurs YOLO26 s / m / l / x en 1 280 px |
 | `04_tracking` | comparaison des trackers (HOTA, IDF1) sur des séquences jamais vues ; TrackTrack retenu |
 | `05_reid_vehicules`, `05b_reid_personnes` | ré-identification (ResNet-50) véhicules sur CityFlow, personnes sur Wildtrack |
 | `06_mtmc_vehicules` | suivi multi-caméras des véhicules |

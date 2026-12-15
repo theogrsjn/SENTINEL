@@ -62,15 +62,8 @@ class PopulationTab(QWidget):
         self.source.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.source.currentIndexChanged.connect(self._source_changed)
         haut.addWidget(self.source)
-        note = QLabel(("Ré-identification par l'apparence, sans lecture de plaque." if veh else
-                       "Pas de ré-identification des personnes.")
-                      + " Fiche et mise en relief : cliquez sur l'objet dans la vidéo, ou double-cliquez dans la "
-                        "liste ci-dessous.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
         haut.addStretch(1)
         lay.addLayout(haut)
-        lay.addWidget(note)
 
         g = QGridLayout()
         g.setSpacing(4)

@@ -165,8 +165,7 @@ class PersonDialog(QDialog):
             img.setWordWrap(True)
         lay.addWidget(img)
         t = QLabel(f"<b>{info.get('source', '')}</b> · piste {info.get('label', '')}<br>"
-                   f"entrée {hms(info.get('entree'), date=True)} · présence {duree(info.get('duree'))}<br>"
-                   "<span style='color:#8b949e'>Les personnes sont seulement comptées : aucune ré-identification.</span>")
+                   f"entrée {hms(info.get('entree'), date=True)} · présence {duree(info.get('duree'))}")
         t.setWordWrap(True)
         lay.addWidget(t)
         b = QPushButton("Fermer")

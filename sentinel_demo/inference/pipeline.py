@@ -88,6 +88,7 @@ class SourceRuntime:
         self.state, self.state_msg = "connexion", ""
         self.background_saved = False
         self.detector = None                     # détecteur propre (si modèle non partagé)
+        self.det_run: str | None = None          # run du détecteur utilisé (mode « un modèle par caméra »)
         self.errors = 0
         self._prev_counts = (0, 0)
 
@@ -134,7 +135,8 @@ class AnalysisWorker(threading.Thread):
         core, rt = self.core, self.rt
         self._derniere = time.monotonic()
         t0 = time.perf_counter()
-        job = core.scheduler.submit(core.detector_for(rt), pkt.frame, core.conf_detection, core.active_classes())
+        job = core.scheduler.submit(core.detector_for(rt), pkt.frame, core.conf_detection_for(rt),
+                                    core.active_classes())
         return pkt, job, time.monotonic(), t0
 
     def run(self) -> None:
@@ -241,7 +243,7 @@ class AnalysisWorker(threading.Thread):
             core.save_background(rt, frame)
         annot = None
         if rt.recorder is not None:                  # enregistrement : dessin en pleine résolution
-            annot = render.draw(frame, rt.last_overlay, rt.zones, s, None, rt.manager.line_counts,
+            annot = render.draw(frame, rt.last_overlay, rt.zones, s, None, rt.manager.compteurs(),
                                 focus=core.watch.style)
             rec = annot
             if s.show_hud:                           # bandeau d'infos incrusté seulement dans l'enregistrement
@@ -261,7 +263,7 @@ class AnalysisWorker(threading.Thread):
         if s.timeshift_s > 0:
             # relecture : image BRUTE (JPEG) + superpositions à part, dans un thread à part. Les boîtes sont
             # dessinées seulement à la relecture : on peut relire avec ou sans boîtes, avec ou sans mise en relief.
-            core.replay.submit(rt.sid, pkt.wall, frame, rt.last_overlay, rt.zones, rt.manager.line_counts)
+            core.replay.submit(rt.sid, pkt.wall, frame, rt.last_overlay, rt.zones, rt.manager.compteurs())
         t4 = time.perf_counter()
 
         tm = rt.timer

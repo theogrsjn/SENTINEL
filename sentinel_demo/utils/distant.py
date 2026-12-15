@@ -64,6 +64,8 @@ def telecharger(url: str, dest: Path, sha256: str = "", taille: int = 0,
     et l'empreinte sha256 si elles sont connues, puis renomme : dest n'existe jamais à moitié écrit."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if sha256:   # adresse propre à chaque version du fichier : un cache (Cloudflare…) ne peut pas servir l'ancienne
+        url += ("&" if "?" in url else "?") + f"v={sha256[:16]}"
     part = dest.with_name(dest.name + ".part")
     deja = part.stat().st_size if part.exists() else 0
     if taille and deja > taille:
@@ -95,8 +97,15 @@ def telecharger(url: str, dest: Path, sha256: str = "", taille: int = 0,
                 raise
             time.sleep(2 * (essai + 1))
             deja = part.stat().st_size if part.exists() else 0
-    if taille and part.stat().st_size != taille:
-        raise OSError(f"téléchargement incomplet : {dest.name} ({part.stat().st_size} octets sur {taille})")
+    recu = part.stat().st_size
+    if taille and recu != taille:
+        if recu > taille or deja:        # fichier du serveur différent de l'index (ou reprise sur une ancienne version)
+            part.unlink(missing_ok=True)  # le prochain essai repart de zéro
+        if recu > taille:
+            raise OSError(f"{dest.name} : le serveur sert {recu} octets alors que son index.json en annonce {taille}. "
+                          "Le fichier publié ne correspond pas à l'index : recopier donnees/demos/ sur le serveur "
+                          "en écrasant les fichiers existants.")
+        raise OSError(f"téléchargement incomplet : {dest.name} ({recu} octets sur {taille}), réessayer")
     if sha256 and sha256_fichier(part) != sha256:
         part.unlink(missing_ok=True)
         raise OSError(f"empreinte sha256 différente : {dest.name} (fichier corrompu, réessayer)")

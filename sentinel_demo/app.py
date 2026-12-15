@@ -88,9 +88,17 @@ def _paquet_du_serveur(settings: Settings) -> str:
         return ""
     nom = info.get("nom") or Path(info["fichier"]).stem
     deja = packs_dir() / nom
-    if (deja / ".complet").exists():
-        return str(deja)
+    sha = str(info.get("sha256") or "")
+    marque = packs_dir() / f"{nom}.sha256"            # empreinte du zip dont vient le dossier décompressé
     zip_local = packs_dir() / f"{nom}.zip"
+    if (deja / ".complet").exists():
+        recu = marque.read_text(encoding="utf-8").strip() if marque.is_file() else ""
+        if not sha or recu == sha:
+            return str(deja)
+        # même nom mais contenu publié différent (paquet refait le même jour) : retéléchargé et redécompressé
+        LOG.info("Paquet %s republié (empreinte différente) : mise à jour", nom)
+        (deja / ".complet").unlink(missing_ok=True)
+        zip_local.unlink(missing_ok=True)
     if not zip_local.is_file():
         from .ui.telechargement import telecharger_fichiers
         ok, err = telecharger_fichiers(None, f"Paquet de modèles {nom} (serveur {base})",
@@ -101,6 +109,11 @@ def _paquet_du_serveur(settings: Settings) -> str:
             if not find_pack(packs_dir(), APP_DIR):
                 QMessageBox.warning(None, APP_NAME, f"Téléchargement du paquet de modèles impossible :\n{err}")
             return ""
+    if sha:
+        try:
+            marque.write_text(sha, encoding="utf-8")
+        except OSError:
+            pass
     return str(zip_local)
 
 

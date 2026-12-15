@@ -18,17 +18,18 @@ TYPES_EVT = {
     "intrusion": "Intrusion en zone interdite", "stationnement": "Stationnement prolongé", "maraudage": "Maraudage",
     "affluence": "Affluence", "franchissement": "Franchissement de ligne", "retour_vehicule": "Véhicule déjà vu",
     "flux_perdu": "Perte du flux", "flux_retabli": "Flux rétabli", "objet_suivi": "Objet suivi repéré",
+    "personnalisee": "Alerte personnalisée",
 }
 
 # gravité : 3 critique, 2 attention, 1 information utile, 0 simple trace
 GRAVITE_EVT = {"intrusion": 3, "flux_perdu": 3, "maraudage": 2, "stationnement": 2, "affluence": 2, "objet_suivi": 2,
-               "retour_vehicule": 1, "franchissement": 0, "flux_retabli": 0}
+               "retour_vehicule": 1, "franchissement": 0, "flux_retabli": 0, "personnalisee": 2}
 GRAVITES = {3: ("Critique", "#f85149"), 2: ("Attention", "#d29922"), 1: ("Info", "#58a6ff"), 0: ("Trace", "#8b949e")}
 _CLES = {"duree_s": "durée", "seuil_s": "seuil", "seuil": "seuil", "personnes": "personnes", "sens": "sens",
          "present_s": "présent depuis", "gid": "identité", "couleur": "couleur", "message": "message",
          "similarite": "similarité", "passages": "passages", "precedent": "précédent passage",
          "source_precedente": "source précédente", "vitesse_kmh": "vitesse", "total": "total sur la ligne",
-         "coupure_s": "coupure", "zone": "zone"}
+         "coupure_s": "coupure", "zone": "zone", "objets": "objets", "condition": "condition"}
 
 
 def gravite(e: dict) -> int:
@@ -36,9 +37,14 @@ def gravite(e: dict) -> int:
     (affluence, stationnement, maraudage : orange au seuil, rouge quand il est largement dépassé)."""
     t = e.get("type", "")
     base = GRAVITE_EVT.get(t, 1)
+    d = event_details(e)
+    try:
+        if d.get("gravite"):                                 # gravité fixée dans l'éditeur des alertes
+            return max(0, min(3, int(d["gravite"])))
+    except (TypeError, ValueError):
+        pass
     if t not in ("affluence", "stationnement", "maraudage"):
         return base
-    d = event_details(e)
     try:
         if d.get("niveau") is not None:
             return max(2, min(3, int(d["niveau"])))
@@ -121,6 +127,19 @@ def describe_event(e: dict) -> str:
         txt = "Le flux vidéo est rétabli" + (f" après {duree(d['coupure_s'])} de coupure" if d.get("coupure_s") else "")
     elif t == "objet_suivi":
         txt = f"Objet suivi repéré : {regle or obj}"
+    elif t == "personnalisee":
+        qui = _objet(e, d)
+        txt = f"« {regle or 'Alerte'} »" + (f" — {qui}" if qui else "") + (f" : {d['condition']}" if d.get("condition") else "")
+        if d.get("objets") is not None:
+            txt += f" — {d['objets']} " + ("véhicules" if d.get("lents") is not None else "objets")
+            if d.get("lents") is not None:
+                txt += f", dont {d['lents']} % à l'arrêt ou au pas"
+        if dur is not None:
+            txt += f" — depuis {duree(dur)}"
+        if d.get("vitesse_kmh"):
+            txt += f" — environ {d['vitesse_kmh']} km/h"
+        if d.get("sens"):
+            txt += f" — sens {d['sens']}"
     else:
         txt = TYPES_EVT.get(t, t or "Événement") + (f" — {regle}" if regle else "")
     if t in ("stationnement", "maraudage") and gravite(e) >= 3:
@@ -129,7 +148,7 @@ def describe_event(e: dict) -> str:
         txt += f" (présent depuis {duree(d['present_s'])})"
     connus = {"zone", "duree_s", "seuil_s", "seuil", "personnes", "sens", "present_s", "gid", "couleur", "message",
               "similarite", "passages", "precedent", "source_precedente", "vitesse_kmh", "total", "coupure_s",
-              "niveau"}
+              "niveau", "gravite", "popup", "son", "objets", "condition", "lents"}
     autres = [f"{_CLES.get(k, k)} : {v}" for k, v in d.items() if k not in connus]
     return txt + (f" · {', '.join(autres)}" if autres else "")
 

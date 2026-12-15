@@ -115,7 +115,15 @@ def draw(frame: np.ndarray, items: list[dict], zones: SourceZones | None, s, hud
     en_relief = {id(it) for it, _ in relief}
 
     if overlays and s.show_zones and zones is not None:
-        polys = [(z, _zone_px(z.points, geo, W, H).astype(np.int32)) for z in zones.zones if len(z.points) >= 3]
+        etiquettes = {}
+        for z in zones.zones:
+            zc = (line_counts or {}).get(f"zone:{z.name}")
+            if zc and z.kind == "comptage":
+                etiquettes[z.name] = f"{z.name}  ici {sum(zc['ici'])}  entrees {sum(zc['entrees'])}"
+            elif zc and z.kind == "affluence":
+                etiquettes[z.name] = f"{z.name}  {zc['ici'][0]}/{int(z.seuil)}"
+        polys = [(z, _zone_px(z.points, geo, W, H).astype(np.int32)) for z in zones.zones
+                 if z.active and len(z.points) >= 3]
         if polys:
             # Le fondu (zones à 18 %) n'est calculé que dans le rectangle qui contient les zones et leurs noms :
             # ailleurs l'image est inchangée, donc le résultat est identique pour bien moins de calcul.
@@ -124,7 +132,7 @@ def draw(frame: np.ndarray, items: list[dict], zones: SourceZones | None, s, hud
                 pts[:] = np.clip(pts, -4 * max(W, H), 5 * max(W, H))     # zoom : points loin hors champ bornés
                 xs += [int(pts[:, 0].min()), int(pts[:, 0].max())]
                 ys += [int(pts[:, 1].min()), int(pts[:, 1].max())]
-                (tw, th), b = cv2.getTextSize(ascii_(z.name), cv2.FONT_HERSHEY_SIMPLEX, echelle, 1)
+                (tw, th), b = cv2.getTextSize(ascii_(etiquettes.get(z.name, z.name)), cv2.FONT_HERSHEY_SIMPLEX, echelle, 1)
                 x0, y0 = int(pts[0][0]), max(int(pts[0][1]), th + 4)
                 xs += [x0, x0 + tw + 6]
                 ys += [y0 - th - 4, y0 + b]
@@ -137,17 +145,21 @@ def draw(frame: np.ndarray, items: list[dict], zones: SourceZones | None, s, hud
                 if z.kind != "roi" and calque is not None:
                     cv2.fillPoly(calque, [pts - np.array([x1, y1], np.int32)], c)
                 cv2.polylines(img, [pts], True, c, ep, cv2.LINE_AA)
-                _text(img, z.name, pts[0], c, echelle)
+                _text(img, etiquettes.get(z.name, z.name), pts[0], c, echelle)
             if calque is not None:
                 img[y1:y2, x1:x2] = cv2.addWeighted(calque, 0.18, img[y1:y2, x1:x2], 0.82, 0)
         for l in zones.lines:
+            if not l.active:
+                continue
             a, b = _zone_px([l.p1, l.p2], geo, W, H).astype(np.int32)
             cv2.line(img, tuple(a), tuple(b), l.color, ep + 1, cv2.LINE_AA)
             cv2.circle(img, tuple(a), ep + 3, l.color, -1)
             txt = f"{l.name}  A"
             if line_counts and l.name in line_counts:
                 c = line_counts[l.name]
-                txt = f"{l.name}  A>B {sum(c['A→B'])}  B>A {sum(c['B→A'])}"
+                parts = ([f"A>B {sum(c['A→B'])}"] if l.sens != "BA" else []) + \
+                        ([f"B>A {sum(c['B→A'])}"] if l.sens != "AB" else [])
+                txt = f"{l.name}  " + "  ".join(parts)
             _text(img, txt, (a[0] + 6, a[1] - 6), l.color, echelle)
             _text(img, "B", (b[0] + 6, b[1] - 6), l.color, echelle)
 

@@ -33,9 +33,11 @@ class DetectorInfo:
         return f"{self.architecture} {self.imgsz} px ({role})"
 
 
-# rôles des détecteurs dans manifest.json : les trois profils du démarrage (paquets récents), puis les anciens rôles
-ROLES_PROFILS = ("rapide", "equilibre", "precis")
-ROLES_NOMS = {"rapide": "Rapide", "equilibre": "Équilibré", "precis": "Précis",
+# rôles des détecteurs dans manifest.json : les profils du démarrage (paquets récents), puis les anciens rôles.
+# Rapide / Équilibré / Précis sont obligatoires ; Maximal (yolo26x) est facultatif (paquets à 3 modèles encore lus).
+ROLES_PROFILS = ("rapide", "equilibre", "precis", "maximal")
+ROLES_OBLIGATOIRES = ("rapide", "equilibre", "precis")
+ROLES_NOMS = {"rapide": "Rapide", "equilibre": "Équilibré", "precis": "Précis", "maximal": "Maximal",
               "principal": "principal", "leger": "léger"}
 
 
@@ -106,9 +108,12 @@ class Pack:
         return self.detectors[0]
 
     def profile_detectors(self) -> dict[str, DetectorInfo]:
-        """{"rapide": s, "equilibre": m, "precis": l} si le paquet décrit ces trois rôles, sinon {}."""
+        """{"rapide": s, "equilibre": m, "precis": l[, "maximal": x]} si le paquet décrit au moins les trois rôles
+        obligatoires, sinon {}."""
         par_role = {d.role: d for d in self.detectors if d.role in ROLES_PROFILS}
-        return {r: par_role[r] for r in ROLES_PROFILS} if len(par_role) == len(ROLES_PROFILS) else {}
+        if not all(r in par_role for r in ROLES_OBLIGATOIRES):
+            return {}
+        return {r: par_role[r] for r in ROLES_PROFILS if r in par_role}
 
     def detector_by_role(self, role: str) -> DetectorInfo | None:
         return next((d for d in self.detectors if d.role == role), None)
@@ -189,6 +194,11 @@ class Pack:
     def reid_threshold(self) -> float:
         return float(self.reid.get("seuil_association") or 0.5)
 
+    @property
+    def reid_association(self) -> dict:
+        """Options d'association choisies par le notebook 06 (absentes des anciens paquets : toutes désactivées)."""
+        return self.reid.get("association", {}) or {}
+
     # Re-ID des personnes (notebook 05b) : facultative, les anciens paquets n'en ont pas
     @property
     def reid_person(self) -> dict:
@@ -205,6 +215,11 @@ class Pack:
         return float(self.reid_person.get("seuil_association") or 0.6)
 
     @property
+    def reid_person_association(self) -> dict:
+        """Options d'association choisies par le notebook 05b (absentes des anciens paquets)."""
+        return self.reid_person.get("association", {}) or {}
+
+    @property
     def samples(self) -> list[dict]:
         out = []
         for e in self.manifest.get("exemples", []):
@@ -218,8 +233,11 @@ class Pack:
         """Scènes de démonstration (menu Démo) : {id, titre, categorie, description, videos: [{path, chemin, camera,
         present}], a_telecharger}. Les vidéos peuvent être absentes du disque : un paquet publié sur le serveur de
         fichiers est allégé de ses vidéos, téléchargées à la demande (même chemin relatif sur le serveur)."""
+        from .demos_extra import DEMOS_SUPPLEMENTAIRES
         out = []
-        for d in self.manifest.get("demos", []):
+        ids = {d.get("id") for d in self.manifest.get("demos", [])}
+        extra = [d for d in DEMOS_SUPPLEMENTAIRES if d.get("id") not in ids]    # démos ajoutées hors du paquet
+        for d in list(self.manifest.get("demos", [])) + extra:
             vids = []
             for v in d.get("videos", []):
                 if not v.get("chemin"):

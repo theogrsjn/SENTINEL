@@ -4,7 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 
 def to_qimage(bgr: np.ndarray) -> QImage:
@@ -31,9 +32,17 @@ def pixmap(path: str | Path | None, height: int = 0, version: str = "") -> QPixm
     key = f"{path}|{height}|{version}"
     pm = _cache.get(key)
     if pm is None:
-        pm = QPixmap(str(path))
-        if pm.isNull():
+        # décodage directement à la taille voulue : une capture 4K réduite en vignette ne coûte plus un décodage
+        # complet sur le fil de l'interface
+        r = QImageReader(str(path))
+        r.setAutoTransform(True)
+        sz = r.size()
+        if height and sz.isValid() and sz.height() > height:
+            r.setScaledSize(QSize(max(1, round(sz.width() * height / sz.height())), height))
+        img = r.read()
+        if img.isNull():
             return None
+        pm = QPixmap.fromImage(img)
         if height and pm.height() != height:
             pm = pm.scaledToHeight(height)
         if len(_cache) > 3000:

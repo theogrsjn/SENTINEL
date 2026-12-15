@@ -7,6 +7,8 @@ Ce que fait le script :
   - paquet de modèles (zip du notebook 07) : copié SANS ses vidéos de démo dans donnees/paquets/ ; les vidéos vont
     dans donnees/demos/… (même chemin relatif que dans le paquet) et sont téléchargées à la demande par le logiciel ;
   - application (zip du dossier dist/SentinelVision, fait par construire_exe.ps1) : copiée dans donnees/application/ ;
+  - lanceur (dist/SentinelVision.exe) : copié dans donnees/lanceur/ avec sa version (VERSION_LANCEUR de lanceur.py) ;
+    les lanceurs déjà distribués se remplacent tout seuls par cette version au prochain démarrage ;
   - index.json : versions, tailles et empreintes sha256 de tout ce qui est publié (lu par le lanceur et le logiciel).
 Ensuite : copier le dossier donnees/ sur le serveur (ou le monter dans le conteneur, voir docker-compose.yml).
 Bibliothèque standard seulement."""
@@ -42,6 +44,23 @@ def version_logiciel() -> str:
     txt = (LOGICIEL / "__init__.py").read_text(encoding="utf-8")
     m = re.search(r'__version__\s*=\s*"([^"]+)"', txt)
     return m.group(1) if m else "0"
+
+
+def version_lanceur() -> str:
+    txt = (LOGICIEL / "lanceur" / "lanceur.py").read_text(encoding="utf-8")
+    m = re.search(r'^VERSION_LANCEUR\s*=\s*"([^"]+)"', txt, re.M)
+    return m.group(1) if m else "0"
+
+
+def publier_lanceur(src: Path, donnees: Path, version: str) -> dict:
+    dest = donnees / "lanceur" / f"SentinelVision_lanceur_{version}.exe"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    for ancien in dest.parent.glob("SentinelVision_lanceur_*.exe"):
+        if ancien != dest:
+            ancien.unlink()
+    print(f"lanceur {version} : {dest.stat().st_size / 1e6:.0f} Mo")
+    return {"version": version, **fiche(dest, donnees)}
 
 
 def plus_recent(dossier: Path, motif: str) -> Path | None:
@@ -104,6 +123,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--paquet", help="zip du paquet (défaut : le plus récent sentinel_demo_pack*.zip de sentinel_demo/)")
     ap.add_argument("--application", help="zip ou dossier de l'application (défaut : sentinel_demo/dist/SentinelVision)")
+    ap.add_argument("--lanceur", help="exe du lanceur (défaut : sentinel_demo/dist/SentinelVision.exe)")
     ap.add_argument("--version", help="version de l'application (défaut : __version__ de sentinel_demo)")
     ap.add_argument("--donnees", default=str(ICI / "donnees"), help="dossier servi par nginx")
     ap.add_argument("--garder-anciens", action="store_true", help="ne pas supprimer les anciens paquets publiés")
@@ -129,6 +149,12 @@ def main() -> None:
         index["application"] = publier_application(appli, donnees, a.version or version_logiciel())
     else:
         print(f"aucune application à publier ({appli} absent : lancer construire_exe.ps1)")
+
+    lanceur = Path(a.lanceur) if a.lanceur else LOGICIEL / "dist" / "SentinelVision.exe"
+    if lanceur.is_file():
+        index["lanceur"] = publier_lanceur(lanceur, donnees, version_lanceur())
+    else:
+        print(f"aucun lanceur à publier ({lanceur} absent : construire_exe.ps1 -Lanceur)")
 
     index["fichiers"] = {p.relative_to(donnees).as_posix(): {"taille": p.stat().st_size, "sha256": sha256(p)}
                          for p in sorted((donnees / "demos").rglob("*")) if p.is_file()}

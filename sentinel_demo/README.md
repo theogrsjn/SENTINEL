@@ -86,7 +86,7 @@ Avant le chargement du détecteur, l'écran de chargement propose trois choix, d
 1. **Où calculer** : une carte par appareil détecté (chaque carte graphique NVIDIA avec sa mémoire, puis le processeur
    avec son nom et son nombre de threads). En dessous, la **ré-identification** peut rester sur la même carte ou passer
    sur le processeur pour laisser toute la carte graphique à YOLO.
-2. **Profil** : Rapide / Équilibré / Précis, avec le modèle, la résolution et le score de chacun. Modifier un réglage
+2. **Profil** : Rapide / Équilibré / Précis / Maximal (yolo26s / m / l / x ; Maximal seulement si le paquet le contient), avec le modèle, la résolution et le score de chacun. Modifier un réglage
    avancé passe en « Personnalisé ».
 3. **Réglages avancés** (repliés) : détecteur, résolution, FP16, lots GPU, chevauchement, mode et rafraîchissement de
    l'affichage, réduction des images 4K, décodage matériel.
@@ -348,6 +348,29 @@ Confidentialité :
 - L'option « Flouter les personnes » floute aussi l'affichage et les enregistrements.
 
 La ré-identification des véhicules se fait par l'apparence, sans lecture de plaque.
+
+### Options d'association de la Re-ID (paquet)
+
+Le paquet peut activer trois options, choisies par le notebook 06 (véhicules) ou 05b (personnes) seulement si elles
+améliorent le résultat sur le scénario de réglage. Elles sont lues dans le manifeste (`reid.association`,
+`reid_personnes.association`) ; un paquet qui ne les contient pas fonctionne comme avant.
+
+| Option | Effet dans le logiciel |
+|---|---|
+| Centrage par caméra | la moyenne des vecteurs de chaque source (apprise en direct, à partir de 10 passages) est retirée avant la comparaison ; tant qu'une source n'est pas apprise, la comparaison se fait sans centrage, avec le seuil `seuil_sans_options` |
+| Expansion de requête | le passage cherché est enrichi par ses k identités les plus proches, puis comparé de nouveau |
+| Temps de trajet appris | les écarts de temps entre deux sources sont relevés sur les reconnaissances sûres ; une fois 5 écarts connus, un candidat hors de la fenêtre habituelle est pénalisé |
+
+Les vecteurs du catalogue restent bruts : une base remplie par une version précédente reste utilisable. Les options
+actives sont affichées dans l'onglet Modèles et dans le journal au démarrage.
+
+### Mettre à jour sans reconstruire le lanceur
+
+| Changement | À refaire | Mise à jour chez l'utilisateur |
+|---|---|---|
+| Modèles, seuils, options d'association (notebooks 03 à 07) | publier le nouveau paquet (`publier.py --paquet …`) | automatique : le logiciel télécharge le paquet le plus récent au démarrage |
+| Code du logiciel (`sentinel_demo/`) | augmenter `__version__`, `construire_exe.ps1 -Publier` | automatique : le lanceur installe la nouvelle version au lancement suivant |
+| Lanceur (`lanceur/`) | `construire_exe.ps1 -Lanceur`, redistribuer l'exe | manuelle (rare) |
 
 ## Tests
 

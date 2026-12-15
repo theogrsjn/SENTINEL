@@ -164,12 +164,13 @@ QScrollArea#blockScroll, QScrollArea#blockScroll > QWidget > QWidget {{ backgrou
 QFrame#sourceRow {{ background: {p['bg']}; border: 1px solid {p['border']}; border-radius: 8px; }}
 QFrame#sourceRow:hover {{ border-color: {p['accent']}; }}
 QFrame#sourceRow[selected="true"] {{ background: {p['sel']}; border-color: {p['accent']}; }}
-QLabel#rowState {{ font-size: 8.5pt; font-weight: 600; }}
+QLabel#rowState {{ font-size: 8.5pt; font-weight: 600; border-radius: 9px; padding: 1px 9px; }}
 QLabel#rowInfo {{ color: {p['muted']}; font-size: 8.5pt; }}
-QToolButton#rowBtn, QToolButton#rowBtnDanger {{ background: transparent; border: 1px solid transparent; border-radius: 5px;
-    padding: 1px 6px; color: {p['muted']}; font-size: 9pt; }}
-QToolButton#rowBtn:hover {{ background: {p['panel2']}; border-color: {p['border']}; color: {p['text']}; }}
-QToolButton#rowBtnDanger:hover {{ background: {p['panel2']}; border-color: {p['err']}; color: {p['err']}; }}
+QToolButton#rowBtn, QToolButton#rowBtnDanger {{ background: transparent; border: none; border-radius: 14px; padding: 0; }}
+QToolButton#rowBtn:hover {{ background: {p['panel2']}; }}
+QToolButton#rowBtn:pressed {{ background: {p['border']}; }}
+QToolButton#rowBtnDanger:hover {{ background: rgba(248, 81, 73, 46); }}
+QToolButton#rowBtnDanger:pressed {{ background: rgba(248, 81, 73, 82); }}
 QFrame#mini {{ background: {p['bg']}; border: 1px solid {p['border']}; border-radius: 7px; }}
 QLabel#miniTitle {{ color: {p['muted']}; font-size: 7.5pt; }}
 QLabel#miniValue {{ font-size: 11pt; font-weight: 700; }}

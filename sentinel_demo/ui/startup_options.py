@@ -3,7 +3,8 @@
 Trois étapes, de haut en bas :
 1. **Matériel** : une carte par appareil détecté (chaque carte graphique, puis le processeur) ; la ré-identification
    peut tourner sur la même carte ou sur le processeur ;
-2. **Modèle** : Rapide / Équilibré / Précis = YOLO26s / m / l à 1280 px (rôles du manifest.json), avec leur score ;
+2. **Modèle** : Rapide / Équilibré / Précis / Maximal = YOLO26s / m / l / x à 1280 px (rôles du manifest.json ;
+   Maximal seulement si le paquet le contient), avec leur score ;
    un ancien paquet (principal + léger) garde les profils modèle + résolution ;
 3. **Réglages avancés** (repliés) : détecteur, résolution, FP16, lots GPU, chevauchement, affichage, décodage.
 
@@ -27,8 +28,10 @@ DISPOSITIONS = [("derniere", "Dernière utilisée"), ("base", "Vue de base"), ("
                 ("analyse", "Analyse"), ("video", "Vidéo seule"), ("perso", "Ma disposition")]
 PROFILS = [("rapide", "Rapide", "le plus fluide · conseillé sur processeur"),
            ("equilibre", "Équilibré", "bon compromis vitesse / précision"),
-           ("precis", "Précis", "meilleur score · carte graphique conseillée")]
-# Paquet récent : chaque profil est un modèle (YOLO26s / m / l à 1280 px), décrit dans manifest.json par son rôle.
+           ("precis", "Précis", "plus précis · carte graphique conseillée"),
+           ("maximal", "Maximal", "meilleur score · carte graphique puissante")]
+# Paquet récent : chaque profil est un modèle (YOLO26s / m / l / x à 1280 px), décrit dans manifest.json par son rôle ;
+# un profil dont le paquet n'a pas le modèle (Maximal dans un paquet à 3 modèles) n'est pas affiché.
 
 
 def _map(d) -> float | None:
@@ -104,7 +107,7 @@ class StartupOptions(QWidget):
 
         # ================================================================ 2. profil
         lay.addWidget(_titre("2 · MODÈLE"))
-        trio = pack.profile_detectors()           # paquet récent : Rapide = s, Équilibré = m, Précis = l
+        trio = pack.profile_detectors()           # paquet récent : Rapide = s, Équilibré = m, Précis = l, Maximal = x
         dets = list(trio.values()) if trio else list(pack.detectors)
         self._natif = {d.run: int(d.imgsz or 0) for d in dets}
         self._noms = {d.run: d.architecture for d in dets}
@@ -131,6 +134,8 @@ class StartupOptions(QWidget):
         self.prof = QButtonGroup(self)
         self.prof_btn: dict[str, QPushButton] = {}
         for k, titre, aide in PROFILS:
+            if k not in self.profils:
+                continue
             b = QPushButton(f"{titre}\n{self._decrit(k)}\n{aide}")
             b.setObjectName("profBtn")
             b.setCheckable(True)
@@ -302,7 +307,7 @@ class StartupOptions(QWidget):
             self.fp16.setChecked(False)
         elif not initial:
             self.fp16.setChecked(True)
-        if not gpu and not initial and self._current_profile() in ("equilibre", "precis"):
+        if not gpu and not initial and self._current_profile() in ("equilibre", "precis", "maximal"):
             self._apply_profile("rapide")                 # sur processeur, le profil Rapide est conseillé
         self._update_summary()
 

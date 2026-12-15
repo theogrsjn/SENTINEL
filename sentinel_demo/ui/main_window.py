@@ -40,12 +40,18 @@ from .video_view import MATRICES, MAX_VUES, VideoGrid, matrice_pour, parse_matri
 from .watch_panel import WatchPanel
 from .welcome import WelcomePage
 from .zone_editor import ZoneEditor
+from .zones_tab import ZonesTab
 
 LOG = logging.getLogger("sentinel.ui")
 EXEMPLE_URL = "http://109.236.111.203:80/mjpg/video.mjpg"
+# caméras publiques en direct du menu Démo (titre, adresse, description)
+CAMERAS_DIRECT = [
+    ("Parking Russie", "http://109.236.111.203:80/mjpg/video.mjpg", "Caméra publique MJPEG : parking, véhicules"),
+    ("Carrefour USA", "http://76.190.79.50:80/mjpg/video.mjpg", "Caméra publique MJPEG : carrefour, véhicules et piétons"),
+]
 ETAT_VERSION = 5                     # version de la disposition enregistrée (les anciennes sont ignorées)
 QS = ("SentinelVision", "Demo")
-DROITE = ["temps_reel", "suivis", "historique", "evenements", "personnes", "vehicules", "modeles", "journal"]  # onglets à droite
+DROITE = ["temps_reel", "suivis", "historique", "evenements", "personnes", "vehicules", "zones", "modeles", "journal"]  # onglets à droite
 
 RACCOURCIS = [("Ctrl+L", "Ajouter une source"),
               ("Ctrl+O", "Ouvrir une vidéo"), ("Espace", "Pause / reprise de la source sélectionnée"),
@@ -123,6 +129,12 @@ class MainWindow(QMainWindow):
         self.a_rec = A("⏺  Enregistrer", self.record, "Ctrl+R", "Enregistrer la vidéo annotée", True)
         self.a_zones = A("Zones et lignes…", self.edit_zones, tip="Lignes de comptage, zones d'alerte, zone utile")
         self.a_rename = A("Renommer la source…", self.rename_current)
+        self.a_alerts = A("Alertes…", lambda: self.edit_alerts(""), "Ctrl+Shift+A",
+                          "Alertes par défaut et personnalisées, en général et par caméra")
+        self.a_alerts_cam = A("Alertes de cette caméra…", self.edit_alerts_current,
+                              tip="Réglages d'alertes propres à la source sélectionnée")
+        self.a_model_cam = A("Modèle de détection de cette caméra…", self.choose_model_current,
+                             tip="Mode « un modèle par caméra » : choisir le détecteur YOLO de la source sélectionnée")
         self.a_grid = A("⊞  Basculer une vue / mosaïque", self.toggle_grid, "Ctrl+M",
                         "Passe d'une seule vue à la dernière matrice choisie", True)
         self.a_full = A("Plein écran", self.toggle_fullscreen, "F11", checkable=True)
@@ -144,8 +156,9 @@ class MainWindow(QMainWindow):
             if u not in vus:
                 items.append((f"Exemple du paquet : {s['description']}", u))
                 vus.add(u)
-        if EXEMPLE_URL not in vus:
-            items.append(("Exemple : caméra publique MJPEG", EXEMPLE_URL))
+        for titre, url, _desc in CAMERAS_DIRECT:
+            if url not in vus:
+                items.append((f"Caméra en direct : {titre}", url))
         self.url_items = items
         self.welcome.set_items(items)
         if hasattr(self, "m_recent"):
@@ -203,6 +216,7 @@ class MainWindow(QMainWindow):
         self.events = EventsTab(c)
         self.persons = PersonsTab(c)
         self.vehicles = VehiclesTab(c)
+        self.zones_tab = ZonesTab(c)
         self.models = ModelsTab(c)
         self.log = LogTab(self.log_file)
         self.watch = WatchPanel(c)
@@ -218,6 +232,8 @@ class MainWindow(QMainWindow):
             ("evenements", "Événements", self.events, "droite", False, "Alertes et faits marquants"),
             ("personnes", "Personnes", self.persons, "droite", False, "Comptages anonymes, carte de densité, dernières personnes"),
             ("vehicules", "Véhicules", self.vehicles, "droite", False, "Comptages, carte de densité, derniers véhicules"),
+            ("zones", "Zones et lignes", self.zones_tab, "droite", False,
+             "Zones et lignes de comptage placées : décomptes, passages par minute, aperçu, export"),
             ("modeles", "Détails des modèles", self.models, "droite", False,
              "Résultats d'évaluation, latences, rapports du paquet, glossaire"),
             ("journal", "Journal", self.log, "droite", False, "Messages du logiciel"),
@@ -342,7 +358,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Source")
         m.addAction(self.a_add)
         m.addSeparator()
-        for a in (self.a_pause, self.a_stop, self.a_zones, self.a_rename):
+        for a in (self.a_pause, self.a_stop, self.a_zones, self.a_alerts_cam, self.a_model_cam, self.a_rename):
             m.addAction(a)
         m.addSeparator()
         m.addAction("Personnes et véhicules visibles / mise en relief…", self.show_objects)
@@ -417,7 +433,7 @@ class MainWindow(QMainWindow):
         for k in ("sources", "modeles_live", "perf", "temps_reel", "suivis"):
             m.addAction(self.blocks[k].toggleViewAction())
         m.addSeparator()
-        for k in ("historique", "evenements", "personnes", "vehicules", "modeles", "journal"):
+        for k in ("historique", "evenements", "personnes", "vehicules", "zones", "modeles", "journal"):
             m.addAction(self.blocks[k].toggleViewAction())
         m.addSeparator()
         disp = m.addMenu("Disposition")
@@ -435,6 +451,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self._act("Rechercher dans l'historique", self.focus_search, "Ctrl+F"))
         m.addAction(self.a_zones)
+        m.addAction(self.a_alerts)
         # ---- Paramètres : entrée directe (la fenêtre contient tous les onglets)
         mb.addAction(self.a_settings)
         # ---- Aide
@@ -461,8 +478,14 @@ class MainWindow(QMainWindow):
     def _build_demo_menu(self, mb) -> None:
         """Menu « Démo » : scènes multi-caméras et vidéos seules fournies par le paquet (dossier demos/)."""
         m = mb.addMenu("&Démo")
+        self._menu_header(m, "Caméras en direct (Internet)")
+        for titre, url, desc in CAMERAS_DIRECT:
+            a = m.addAction(titre, lambda _=False, u=url, t=titre: self.start_url(u, t))
+            a.setStatusTip(f"{desc}  [{url}]")
+            a.setToolTip(a.statusTip())
         demos = self.core.pack.demos
         if not demos:
+            m.addSeparator()
             a = m.addAction("Aucune vidéo de démo dans ce paquet")
             a.setEnabled(False)
             m.addAction("Ouvrir une vidéo…", self.open_file)
@@ -505,6 +528,7 @@ class MainWindow(QMainWindow):
                 self._set_setting(key, True)
                 reactive.append(nom)
         vids = d["videos"][:MAX_VUES]
+        self._demo_presets(d, vids)
         self._set_matrix(*matrice_pour(len(vids)))
         court = d.get("titre", demo_id).split(" (")[0]
         ok = 0
@@ -517,6 +541,32 @@ class MainWindow(QMainWindow):
         if d.get("categorie") == "multicam" and not self.core.settings.reid_cross_source:
             msg += "  La reconnaissance d'une caméra à l'autre est désactivée (Paramètres)."
         self.statusBar().showMessage(msg, 10000)
+
+    def _demo_presets(self, d: dict, vids: list) -> None:
+        """Zones, lignes et alertes fournies avec la démo : posées au premier lancement seulement (ce que l'opérateur
+        modifie ensuite est conservé)."""
+        zones, alertes = d.get("zones") or {}, d.get("alertes") or {}
+        if not zones and not alertes:
+            return
+        from ..analytics.zones import SourceZones
+        data, change = self.core.alert_store.data(), False
+        for v in vids:
+            url = str(v["path"])
+            z = zones.get(v.get("chemin", ""))
+            if z:
+                actuelles = self.core.zone_store.get(url)
+                if not actuelles.lines and not actuelles.zones:
+                    try:
+                        self.core.zone_store.set(url, SourceZones.from_dict(z))
+                    except Exception:
+                        LOG.exception("Zones de la démo %s", d.get("id"))
+            a = alertes.get(v.get("chemin", ""))
+            if a and url not in data.get("cameras", {}):
+                data.setdefault("cameras", {})[url] = {"nom": a.get("nom", ""), "defauts": dict(a.get("defauts", {})),
+                                                        "regles": list(a.get("regles", []))}
+                change = True
+        if change:
+            self.core.alert_store.save(data)
 
     def _telecharger_demo(self, d: dict) -> bool:
         """Vidéos d'une démo absentes du disque : téléchargées depuis le serveur de fichiers (même chemin relatif que
@@ -640,6 +690,9 @@ class MainWindow(QMainWindow):
         self.sources.remove_requested.connect(self.stop_source)
         self.sources.pause_requested.connect(lambda sid, on: c.set_paused(sid, on))
         self.sources.zones_requested.connect(self._zones_for)
+        self.sources.alerts_requested.connect(self._alerts_for_sid)
+        self.sources.model_requested.connect(self.choose_model)
+        self.zones_tab.edit_requested.connect(self._zones_for)
         self.sources.rename_requested.connect(c.rename_source)
         self.sources.selected.connect(self._select_sid)
         self.sources.add_requested.connect(self.add_source)
@@ -814,8 +867,89 @@ class MainWindow(QMainWindow):
         self._zones_for(sid)
 
     def _zones_for(self, sid: int) -> None:
-        if sid in self.core.sources:
-            ZoneEditor(self.core, sid, self).exec()
+        """Éditeur non bloquant (la vidéo reste visible et analysée) ; un seul par source."""
+        if sid not in self.core.sources:
+            return
+        ouverts = self.__dict__.setdefault("_editeurs_zones", {})
+        ed = ouverts.get(sid)
+        try:
+            if ed is not None and ed.isVisible():
+                ed.raise_()
+                ed.activateWindow()
+                return
+        except RuntimeError:                       # fenêtre déjà détruite
+            pass
+        ed = ZoneEditor(self.core, sid, self)
+        ed.destroyed.connect(lambda *_a, s=sid: ouverts.pop(s, None))
+        ouverts[sid] = ed
+        ed.show()
+
+    # ================================================================= alertes
+    def edit_alerts(self, url: str = "") -> None:
+        """Éditeur des alertes (non bloquant, un seul ouvert) ; url = portée affichée (vide = général)."""
+        from .alerts_editor import AlertsEditor
+        ed = getattr(self, "_editeur_alertes", None)
+        try:
+            if ed is not None and ed.isVisible():
+                i = ed.scope.findData(url)
+                if i >= 0:
+                    ed.scope.setCurrentIndex(i)
+                ed.raise_()
+                ed.activateWindow()
+                return
+        except RuntimeError:                       # fenêtre déjà détruite
+            pass
+        ed = AlertsEditor(self.core, self, url)
+        self._editeur_alertes = ed
+        ed.show()
+
+    def edit_alerts_current(self) -> None:
+        sid = self.current_sid()
+        self._alerts_for_sid(sid) if sid is not None else self.edit_alerts("")
+
+    def _alerts_for_sid(self, sid: int) -> None:
+        rt = self.core.sources.get(sid)
+        self.edit_alerts(rt.spec.url if rt is not None else "")
+
+    # ================================================================= modèle par caméra
+    def choose_model_current(self) -> None:
+        sid = self.current_sid()
+        if sid is None:
+            QMessageBox.information(self, "Modèle de détection", "Lancez d'abord une source.")
+            return
+        self.choose_model(sid)
+
+    def choose_model(self, sid: int) -> None:
+        """Choix du détecteur YOLO d'une caméra (active le mode « un modèle par caméra » si besoin)."""
+        from PySide6.QtWidgets import QInputDialog
+        rt = self.core.sources.get(sid)
+        if rt is None:
+            return
+        g = self.core.det_info
+        choix = [(f"Modèle général : {g.label}", "")]
+        for d in self.core.pack.detectors:
+            m = d.metrics or {}
+            perf = m.get("mAP50-95") or m.get("map50_95") or m.get("map")
+            lat = (d.latency or {}).get(str(d.imgsz), (d.latency or {}).get(d.imgsz))
+            lat = lat.get("p50") if isinstance(lat, dict) else lat
+            extra = " · ".join(x for x in ((f"mAP50-95 {float(perf):.3f}" if perf else ""),
+                                            (f"{float(lat):.1f} ms" if lat else "")) if x)
+            choix.append((f"{d.label}" + (f" — {extra}" if extra else ""), d.run))
+        actuel = rt.det_run if (self.core.settings.per_source_models and rt.det_run != g.run) else ""
+        i = next((k for k, (_t, r) in enumerate(choix) if r == actuel), 0)
+        txt, ok = QInputDialog.getItem(
+            self, "Modèle de détection", f"Détecteur pour « {rt.spec.name} » :\n(chaque modèle différent occupe sa "
+            "propre mémoire sur la carte graphique)", [t for t, _r in choix], i, False)
+        if not ok:
+            return
+        run = next(r for t, r in choix if t == txt)
+        try:
+            self.core.set_source_detector(rt.spec.url, run)
+        except Exception as e:                     # noqa: BLE001
+            QMessageBox.critical(self, "Modèle de détection", f"Impossible de changer de modèle :\n{e}")
+            return
+        self._update_model_label()
+        self.statusBar().showMessage(f"{rt.spec.name} : {self.core.source_model_label(rt.spec.url)}", 6000)
 
     # ================================================================= réglages
     def open_settings(self, page: str | None = None) -> None:
@@ -1150,6 +1284,7 @@ class MainWindow(QMainWindow):
         self.live.set_sources(noms)
         self.persons.set_sources(noms)
         self.vehicles.set_sources(noms)
+        self.zones_tab.set_sources(noms)
         for v in self.grid.views:
             if v.sid is not None:
                 if v.sid in noms:
@@ -1167,6 +1302,7 @@ class MainWindow(QMainWindow):
         self.live.update_metrics(data)
         self.persons.update_metrics(data)
         self.vehicles.update_metrics(data)
+        self.zones_tab.update_metrics(data)
         self.models.update_metrics(data)
         for sid, m in srcs.items():
             v = self.grid.view_for(sid)
@@ -1208,7 +1344,10 @@ class MainWindow(QMainWindow):
         if not e.get("alerte"):
             return
         from .widgets import TYPES_EVT, describe_event, gravite
-        if gravite(e) < 2:                         # retour d'un véhicule : simple information, pas de fenêtre
+        popup = e.get("popup")
+        if popup is None:                          # anciens événements : fenêtre à partir de « Attention »
+            popup = gravite(e) >= 2
+        if not popup:                              # réglé dans l'éditeur des alertes (ex. véhicule déjà vu : info)
             return
         self.statusBar().showMessage(f"{TYPES_EVT.get(e['type'], e['type'])} — {e.get('source_nom', '')} : "
                                      f"{describe_event(e)}", 8000)

@@ -374,6 +374,7 @@ class ModelsTab(QWidget):
             ("Sortie", f"vecteur de {s.get('dimension', '?')} valeurs, similarité {s.get('similarite', 'cosinus')}"
                        + (" · retournement horizontal" if s.get("tta_flip_horizontal") else "")),
             ("Seuil", f"<b>{core.reid_threshold:.3f}</b> (paquet : {pack.reid_threshold:.3f})"),
+            ("Association", core.gallery.assoc.resume() + " (choisie au notebook 06)"),
             ("Catalogue", self._texte_catalogue()),
         ]
         if r.get("scenarios_train") or r.get("scenarios_eval"):
@@ -412,6 +413,7 @@ class ModelsTab(QWidget):
             ("Fichier", _coupable(Path(r.get("fichier", {}).get("chemin", "?")).name)),
             ("Entrée", f"{hw[0]} × {hw[1]} px"),
             ("Seuil", f"<b>{pack.reid_person_threshold:.3f}</b> (choisi au notebook 05b)"),
+            ("Association", core.person_gallery.assoc.resume()),
             ("Évaluation", str(r.get("evaluation", "—"))),
             ("Catalogue", f"{len(core.person_gallery.ids)} personnes mémorisées (session en cours)"),
         ]))

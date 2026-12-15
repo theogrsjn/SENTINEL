@@ -41,6 +41,36 @@ class SettingsDialog(QDialog):
         self._check(f, "detect_personnes", "Détecter les personnes")
         self._check(f, "detect_vehicules", "Détecter les véhicules")
         self._check(f, "shared_model", "Un seul modèle pour toutes les sources (moins de mémoire)")
+        f.addRow(QLabel("<b>Un modèle par caméra</b>"))
+        self._check(f, "per_source_models", "Choisir un modèle de détection pour chaque caméra")
+        self.w["per_source_models"].setToolTip(
+            "Désactivé : le détecteur ci-dessus analyse toutes les caméras. Activé : chaque caméra peut utiliser un "
+            "autre détecteur du paquet (ex. Maximal sur l'entrée, Rapide ailleurs). Chaque modèle différent occupe sa "
+            "propre mémoire sur la carte graphique ; les images des caméras qui partagent un modèle restent "
+            "regroupées en lots.")
+        self.cam_models: dict[str, QComboBox] = {}
+        urls = {}
+        for rt in core.sources.values():
+            urls.setdefault(rt.spec.url, rt.spec.name)
+        for u in (self.s.source_detectors or {}):
+            urls.setdefault(u, u)
+        if not urls:
+            n = QLabel("<i>Aucune caméra ouverte : ouvrez une source, puis choisissez son modèle ici ou par un clic "
+                       "droit dans le bloc « Sources ».</i>")
+            n.setWordWrap(True)
+            f.addRow(n)
+        for u, nom in urls.items():
+            cb = QComboBox()
+            cb.addItem("Modèle général", "")
+            for d in p.detectors:
+                cb.addItem(d.label, d.run)
+            cb.setCurrentIndex(max(0, cb.findData((self.s.source_detectors or {}).get(u, ""))))
+            cb.setToolTip(u)
+            self.cam_models[u] = cb
+            f.addRow(f"  {nom[:40]} :", cb)
+        self.w["per_source_models"].toggled.connect(lambda on: [c.setEnabled(on) for c in self.cam_models.values()])
+        for c in self.cam_models.values():
+            c.setEnabled(self.s.per_source_models)
 
         # ---------------------------------------------------------------- matériel et performances
         f = self._page("Matériel et performances")
@@ -163,15 +193,17 @@ class SettingsDialog(QDialog):
 
         # ---------------------------------------------------------------- alertes
         f = self._page("Alertes")
-        self._dspin(f, "stationary_s", "Véhicule immobile après (s) :", 5, 3600, 5)
-        self._dspin(f, "loiter_s", "Maraudage après (s) :", 5, 3600, 5)
-        self._spin(f, "crowd_n", "Affluence à partir de (personnes) :", 2, 500)
+        ed = QPushButton("Gérer les alertes (par défaut et personnalisées)…")
+        ed.setObjectName("primary")
+        ed.setToolTip("Seuils, gravité, fenêtre et son de chaque alerte par défaut ; alertes personnalisées (zone, "
+                      "plage horaire, jours…) ; en général ou pour une caméra. Aussi : menu Outils → Alertes.")
+        ed.clicked.connect(self._open_alerts)
+        f.addRow(ed)
         self._check(f, "snapshot_on_event", "Capture d'image à chaque alerte")
         self._check(f, "sound_alerts", "Son à chaque alerte")
         self._check(f, "popup_alerts", "Fenêtre d'alerte bien visible à chaque anomalie")
         self._dspin(f, "popup_s", "Durée d'affichage de la fenêtre (s) :", 2, 30, 1)
         self._spin(f, "record_split_min", "Enregistrements découpés toutes les (min) :", 1, 120)
-        f.addRow(QLabel("<i>Les seuils propres à chaque zone se règlent dans l'éditeur de zones.</i>"))
 
         # ---------------------------------------------------------------- données
         f = self._page("Données")
@@ -280,6 +312,15 @@ class SettingsDialog(QDialog):
             else:
                 v = w.text().strip()
             setattr(s, k, v)
+        if hasattr(self, "cam_models"):
+            d = dict(s.source_detectors or {})
+            for u, cb in self.cam_models.items():
+                run = cb.currentData() or ""
+                if run and run != (s.detector_run or self.core.det_info.run):
+                    d[u] = run
+                else:
+                    d.pop(u, None)
+            s.source_detectors = d
         if not self.core.settings.detector_run and s.detector_run == self.core.det_info.run:
             s.detector_run = ""                     # garder « détecteur par défaut du paquet »
         return s
@@ -324,6 +365,22 @@ class SettingsDialog(QDialog):
         s.reset_defaults()
         self._set_widgets(s)
         self.note.setText("Valeurs par défaut chargées : cliquez sur Appliquer ou OK.")
+
+    def _open_alerts(self) -> None:
+        """Les paramètres sont modaux : l'éditeur s'ouvre par-dessus eux, modal lui aussi (sinon il reste bloqué
+        derrière). Une fenêtre d'éditeur déjà ouverte depuis la fenêtre principale est fermée d'abord."""
+        from .alerts_editor import AlertsEditor
+        win = self.parent()
+        ancien = getattr(win, "_editeur_alertes", None) if win is not None else None
+        if ancien is not None:
+            try:
+                if ancien.isVisible() and not ancien.close():
+                    return                           # modifications non enregistrées : l'utilisateur a annulé
+            except RuntimeError:
+                pass
+        ed = AlertsEditor(self.core, self)
+        ed.setModal(True)
+        ed.exec()
 
     def _factory_reset(self) -> None:
         box = QMessageBox(self)

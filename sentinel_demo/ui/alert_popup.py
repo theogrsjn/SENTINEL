@@ -44,9 +44,9 @@ class AlertPopup(QFrame):
         h.setContentsMargins(12, 10, 8, 10)
         h.setSpacing(12)
         cap = e.get("capture")
-        pm = pixmap(cap, 96) if cap else None
+        pm = pixmap(thumb_of(cap), 96) if cap else None      # vignette d'abord (petite, rapide à lire)
         if pm is None and cap:
-            pm = pixmap(thumb_of(cap), 0)
+            pm = pixmap(cap, 96)                              # sinon la capture, décodée directement en petit
         if pm is not None and not pm.isNull():
             img = QLabel()
             img.setPixmap(pm.scaled(150, 96, Qt.AspectRatioMode.KeepAspectRatio,

@@ -44,12 +44,6 @@ class WatchPanel(QWidget):
         self.core = core
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
-        aide = QLabel("Pour voir les informations d'une personne ou d'un véhicule : <b>cliquez dessus dans la "
-                      "vidéo</b>, ou double-cliquez sur sa ligne ci-dessous. Dans sa fiche, « ☆ Mettre en relief » "
-                      "l'encadre en permanence.")
-        aide.setObjectName("muted")
-        aide.setWordWrap(True)
-        lay.addWidget(aide)
         split = QSplitter(Qt.Orientation.Vertical)
 
         # ------------------------------------------------------------ visibles maintenant

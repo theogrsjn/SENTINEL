@@ -157,22 +157,44 @@ class Detector:
             self._net = None
             self.direct_state = f"indisponible ({e})"
 
-    def _forward(self, frames: list[np.ndarray]):
-        """(sortie brute du réseau, plans de bordure, durées ms)."""
+    @staticmethod
+    def _letterbox(f: np.ndarray, pl) -> np.ndarray:
+        h0, w0 = f.shape[:2]
+        nw, nh, top, bottom, left, right, _H, _W = pl
+        im = f if (nw, nh) == (w0, h0) else cv2.resize(f, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        if top or bottom or left or right:
+            im = cv2.copyMakeBorder(im, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+        return im
+
+    def prepare(self, frame: np.ndarray):
+        """Préparation de l'image (réduction + bordure) faite par le PROCESSEUR, dans le thread de la source qui
+        dépose l'image, hors du verrou du détecteur : pendant ce temps la carte graphique traite le lot précédent,
+        et plusieurs caméras préparent leurs images en parallèle (OpenCV libère le GIL). None si le chemin direct
+        n'est pas disponible (le détecteur préparera alors lui-même)."""
+        if self._net is None:
+            return None
+        h0, w0 = frame.shape[:2]
+        pl = _letterbox_plan(h0, w0, self.imgsz, self._stride, auto=True)
+        return self._letterbox(frame, pl), (h0, w0, pl)
+
+    def _forward(self, frames: list[np.ndarray], preps: list | None = None):
+        """(sortie brute du réseau, plans de bordure, durées ms). `preps` : images déjà préparées par `prepare`
+        (utilisées si toutes les images du lot ont la même taille, cas où la préparation est identique)."""
         torch = self._torch
         t0 = time.perf_counter()
         same = len({f.shape for f in frames}) == 1
-        plans, lot = [], []
-        for f in frames:
-            h0, w0 = f.shape[:2]
-            pl = _letterbox_plan(h0, w0, self.imgsz, self._stride, auto=same)
-            nw, nh, top, bottom, left, right, H, W = pl
-            im = f if (nw, nh) == (w0, h0) else cv2.resize(f, (nw, nh), interpolation=cv2.INTER_LINEAR)
-            if top or bottom or left or right:
-                im = cv2.copyMakeBorder(im, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
-            lot.append(im)
-            plans.append((h0, w0, pl))                 # tailles différentes : toutes au carré imgsz (auto=False)
-        x = torch.from_numpy(np.ascontiguousarray(np.stack(lot)))      # uint8 : 4× moins à transférer
+        if same and preps and len(preps) == len(frames) and all(p is not None for p in preps):
+            lot = [p[0] for p in preps]
+            plans = [p[1] for p in preps]
+        else:
+            plans, lot = [], []
+            for f in frames:
+                h0, w0 = f.shape[:2]
+                pl = _letterbox_plan(h0, w0, self.imgsz, self._stride, auto=same)
+                lot.append(self._letterbox(f, pl))
+                plans.append((h0, w0, pl))             # tailles différentes : toutes au carré imgsz (auto=False)
+        arr = lot[0][None] if len(lot) == 1 else np.stack(lot)          # une seule image : pas de copie
+        x = torch.from_numpy(np.ascontiguousarray(arr))                 # uint8 : 4× moins à transférer
         if self._dev.type == "cuda":
             x = x.pin_memory().to(self._dev, non_blocking=True)
         else:
@@ -189,8 +211,9 @@ class Detector:
         t2 = time.perf_counter()
         return res, plans, ((t1 - t0) * 1000, (t2 - t1) * 1000)
 
-    def _direct(self, frames: list[np.ndarray], conf: float, classes: list[int]) -> list[tuple[DetArray, dict]]:
-        out, plans, (pre, inf) = self._forward(frames)
+    def _direct(self, frames: list[np.ndarray], conf: float, classes: list[int],
+                preps: list | None = None) -> list[tuple[DetArray, dict]]:
+        out, plans, (pre, inf) = self._forward(frames, preps)
         t = time.perf_counter()
         res = []
         cls_ok = np.asarray(classes, np.float32) if classes else None
@@ -264,13 +287,14 @@ class Detector:
         """Renvoie les détections et les durées (ms) de prétraitement / inférence / post-traitement."""
         return self.predict_batch([frame], conf, classes)[0]
 
-    def predict_batch(self, frames: list[np.ndarray], conf: float, classes: list[int]) -> list[tuple[DetArray, dict]]:
+    def predict_batch(self, frames: list[np.ndarray], conf: float, classes: list[int],
+                      preps: list | None = None) -> list[tuple[DetArray, dict]]:
         """Un seul passage du modèle pour plusieurs images (sources différentes) : la carte graphique traite le lot
         d'un coup au lieu d'une image après l'autre. Les durées renvoyées sont celles du lot, par image."""
         with self.lock:
             if self._net is not None:
                 try:
-                    direct = self._direct(frames, conf, classes)
+                    direct = self._direct(frames, conf, classes, preps)
                 except Exception as e:                 # noqa: BLE001
                     LOG.warning("Inférence directe impossible (%s) : retour au chemin Ultralytics", e)
                     self._net, self.direct_state = None, f"abandonnée ({e})"

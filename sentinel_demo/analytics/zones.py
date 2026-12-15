@@ -17,6 +17,16 @@ ZONE_KINDS = {
     "comptage": "Zone de comptage (statistiques seulement)",
     "roi": "Zone utile : rien n'est analysé en dehors",
 }
+# nom court (éditeur), unité du seuil (None = pas de seuil), seuil par défaut, classes concernées par défaut
+ZONE_INFOS = {
+    "interdite":     ("Interdite", None, 0.0, [0, 1]),
+    "stationnement": ("Stationnement", "s", 60.0, [1]),
+    "maraudage":     ("Maraudage", "s", 30.0, [0]),
+    "affluence":     ("Affluence", "personnes", 10.0, [0]),
+    "comptage":      ("Comptage", None, 0.0, [0, 1]),
+    "roi":           ("Zone utile", None, 0.0, [0, 1]),
+}
+SENS_LIGNE = {"deux": "Les deux sens", "AB": "A → B seulement", "BA": "B → A seulement"}
 
 
 @dataclass
@@ -25,6 +35,10 @@ class Line:
     p1: tuple[float, float]           # coordonnées normalisées (0-1)
     p2: tuple[float, float]
     color: tuple[int, int, int] = (0, 200, 255)
+    active: bool = True               # désactivée : ni comptage, ni affichage, ni événement
+    classes: list[int] = field(default_factory=lambda: [0, 1])   # 0 personnes, 1 véhicules
+    sens: str = "deux"                # sens comptés : "deux", "AB", "BA"
+    evenement: bool = True            # un événement « Franchissement » à chaque passage (sinon : comptage seul)
 
 
 @dataclass
@@ -34,6 +48,7 @@ class Zone:
     kind: str = "interdite"
     seuil: float = 30.0                # secondes (stationnement / maraudage) ou nombre (affluence)
     classes: list[int] = field(default_factory=lambda: [0, 1])
+    active: bool = True                # désactivée : ignorée par l'analyse et non dessinée
 
 
 @dataclass
@@ -48,13 +63,16 @@ class SourceZones:
     @staticmethod
     def from_dict(d: dict) -> "SourceZones":
         return SourceZones(
-            lines=[Line(l["name"], tuple(l["p1"]), tuple(l["p2"]), tuple(l.get("color", (0, 200, 255)))) for l in d.get("lines", [])],
+            lines=[Line(l["name"], tuple(l["p1"]), tuple(l["p2"]), tuple(l.get("color", (0, 200, 255))),
+                        bool(l.get("active", True)), list(l.get("classes", [0, 1])),
+                        l.get("sens", "deux") if l.get("sens") in SENS_LIGNE else "deux",
+                        bool(l.get("evenement", True))) for l in d.get("lines", [])],
             zones=[Zone(z["name"], [tuple(p) for p in z["points"]], z.get("kind", "interdite"), float(z.get("seuil", 30)),
-                        list(z.get("classes", [0, 1]))) for z in d.get("zones", [])],
+                        list(z.get("classes", [0, 1])), bool(z.get("active", True))) for z in d.get("zones", [])],
             m_per_px=float(d.get("m_per_px", 0.0)))
 
     def roi_polygons(self, w: int, h: int) -> list[np.ndarray]:
-        return [to_px(z.points, w, h) for z in self.zones if z.kind == "roi" and len(z.points) >= 3]
+        return [to_px(z.points, w, h) for z in self.zones if z.kind == "roi" and z.active and len(z.points) >= 3]
 
 
 def to_px(points, w: int, h: int) -> np.ndarray:

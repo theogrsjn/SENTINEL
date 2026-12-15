@@ -8,6 +8,9 @@
 
       powershell -ExecutionPolicy Bypass -File .\sentinel_demo\construire_exe.ps1            (les deux)
       powershell -ExecutionPolicy Bypass -File .\sentinel_demo\construire_exe.ps1 -Lanceur   (lanceur seul)
+      ... -Publier : prepare aussi serveur_fichiers\donnees (application, lanceur, paquet, index.json).
+  Le lanceur se met a jour tout seul : apres une modification de lanceur.py, augmenter VERSION_LANCEUR,
+  puis -Lanceur -Publier et recopier donnees\ sur le serveur. Plus besoin de redistribuer l'exe.
 
       powershell -ExecutionPolicy Bypass -File .\sentinel_demo\construire_exe.ps1
   ou double-clic sur « Construire l'exe.bat ».
@@ -74,6 +77,11 @@ function Construire-Lanceur {
 }
 if ($Lanceur) {
     Construire-Lanceur
+    if ($Publier) {
+        Etape "Publication du lanceur (serveur_fichiers\donnees\lanceur) : les lanceurs installes se mettront a jour seuls"
+        & $Py (Join-Path $Parent "serveur_fichiers\publier.py")
+        if ($LASTEXITCODE -ne 0) { Echec "publication impossible." }
+    }
     Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
     if ($Host.Name -eq "ConsoleHost" -and -not $env:SENTINEL_SANS_PAUSE) { Read-Host "Appuyez sur Entree pour fermer" | Out-Null }
     exit 0

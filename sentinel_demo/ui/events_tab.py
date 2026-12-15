@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QHeaderView, QLabel,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -28,6 +28,10 @@ class EventsTab(QWidget):
         self.core = core
         self.events: list[dict] = []
         self.unread = 0
+        self._a_remplir = QTimer(self)              # rafales d'événements : un seul rafraîchissement du tableau
+        self._a_remplir.setSingleShot(True)
+        self._a_remplir.setInterval(300)
+        self._a_remplir.timeout.connect(self._fill)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         barre = QWidget()
@@ -114,13 +118,17 @@ class EventsTab(QWidget):
         if e.get("alerte"):
             self.unread += 1
             self.unread_changed.emit(self.unread)
-            if self.core.settings.sound_alerts and e["type"] != "retour_vehicule":
+            son = e.get("son")
+            if son is None:
+                son = e["type"] != "retour_vehicule"
+            if self.core.settings.sound_alerts and son:
                 QApplication.beep()
         if self.type.currentData() and e["type"] != self.type.currentData():
             return
         self.events.insert(0, e)
         del self.events[MAX_LIGNES:]
-        self._fill()
+        if not self._a_remplir.isActive():
+            self._a_remplir.start()
 
     def mark_read(self) -> None:
         self.unread = 0

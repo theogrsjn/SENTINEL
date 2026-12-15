@@ -115,8 +115,6 @@ class VehicleDialog(QDialog):
             lab = QLabel(txt)
             lab.setWordWrap(True)
             f.addRow("Ré-identification :", lab)
-        f.addRow(QLabel("<i>La ré-identification compare l'apparence (pas de lecture de plaque). Deux véhicules "
-                        "identiques de même modèle et couleur peuvent être confondus.</i>"))
         haut.addWidget(g, 2)
         lay.addLayout(haut, 3)
 

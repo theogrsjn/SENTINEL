@@ -66,12 +66,6 @@ class WelcomePage(QWidget):
         self.grid = QGridLayout()
         self.grid.setSpacing(6)
         lay.addLayout(self.grid)
-        tip = QLabel("Astuce : les outils (sources, modèles, performances, historique…) sont des blocs. Glissez leur "
-                     "titre pour les déplacer, rouvrez-les depuis le menu Outils.")
-        tip.setObjectName("muted")
-        tip.setWordWrap(True)
-        lay.addSpacing(6)
-        lay.addWidget(tip)
 
     def _go(self) -> None:
         u = self.edit.text().strip()

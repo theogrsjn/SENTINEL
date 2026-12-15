@@ -17,9 +17,10 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .analytics import render
 from .analytics.vehicles import Event, TrackState
 from .analytics.watch import Watchlist
+from .analytics.alerts import AlertStore
 from .analytics.zones import SourceZones, ZoneStore
 from .capture.source import CaptureThread, SourceSpec
-from .config import RELOAD_DETECTOR, RELOAD_REID, RESET_TRACKERS, Settings
+from .config import RELOAD_DETECTOR, RELOAD_REID, RELOAD_SOURCE_MODELS, RESET_TRACKERS, Settings
 from .inference.detector import Detector, configure_torch, resolve_device, resolve_reid_device
 from .inference.pipeline import AnalysisWorker, Recorder, SourceRuntime
 from .inference.reid import Gallery, Identity, ReIDModel
@@ -48,7 +49,8 @@ def _dumps(obj) -> str:
 
 
 WATCH_MARGE = 0.10   # mise en relief par l'apparence : seuil = seuil d'association de la classe + 0,10
-ALERTES = {"intrusion", "stationnement", "maraudage", "affluence", "retour_vehicule", "flux_perdu", "objet_suivi"}
+ALERTES = {"intrusion", "stationnement", "maraudage", "affluence", "retour_vehicule", "flux_perdu", "objet_suivi",
+           "personnalisee"}
 
 
 class ReIDWorker(threading.Thread):
@@ -308,6 +310,7 @@ class SentinelCore(QObject):
         self.writer = Writer(self.db)
         self.writer.start()
         self.zone_store = ZoneStore(self.data_dir / "zones.json")
+        self.alert_store = AlertStore(self.data_dir / "alertes.json", settings)   # alertes par défaut et personnalisées
         self.watch = Watchlist(self.data_dir / "mise_en_relief.json")   # objets mis en relief
         # catalogue des personnes en mémoire seulement : ses numéros repartent de 1 à chaque lancement. Un objet
         # suivi garde ses anciens numéros de personne, il serait rattaché à tort au premier P#n venu : on les oublie
@@ -318,14 +321,20 @@ class SentinelCore(QObject):
         self.sources: dict[int, SourceRuntime] = {}
         self.detector: Detector | None = None
         self.det_info = None
+        # mode « un modèle par caméra » : détecteurs supplémentaires (un par run utilisé, partagé entre les sources
+        # qui l'utilisent : le regroupement en lots se fait toujours par détecteur)
+        self._det_cache: dict[str, Detector] = {}
+        self._det_lock = threading.Lock()
         self.device = resolve_device(settings.device)
         self.reid_device = resolve_reid_device(settings.reid_device, self.device)
         self.reid_model: ReIDModel | None = None
-        self.gallery = Gallery(self.reid_threshold, settings.reid_cross_source, settings.reid_retention_h)
+        self.gallery = Gallery(self.reid_threshold, settings.reid_cross_source, settings.reid_retention_h,
+                               association=pack.reid_association)
         # Re-ID des personnes (modèle à part, si le paquet en contient un) : catalogue en mémoire seulement
         # (les personnes n'ont pas de passages dans la base), numéros indépendants de ceux des véhicules
         self.reid_person_model: ReIDModel | None = None
-        self.person_gallery = Gallery(pack.reid_person_threshold, settings.reid_cross_source, settings.reid_retention_h)
+        self.person_gallery = Gallery(pack.reid_person_threshold, settings.reid_cross_source, settings.reid_retention_h,
+                                      association=pack.reid_person_association)
         self.reid_worker = ReIDWorker(self)
         self.replay = ReplayEncoder(self)          # images de relecture dessinées et compressées hors de l'analyse
         self.scheduler = DetectionScheduler(lambda: self.settings.batch_max)   # un seul thread parle au GPU
@@ -399,9 +408,12 @@ class SentinelCore(QObject):
         self.device = resolve_device(s.device)
         det = Detector(info, s.imgsz or info.imgsz, self.device, s.fp16, s.iou, s.max_det, s.direct_inference)
         self.detector, self.det_info = det, info
+        with self._det_lock:
+            self._det_cache.clear()                # réglages communs changés : détecteurs propres rechargés à la demande
         for rt in self.sources.values():
             rt.detector = None
-            rt.manager.thr = self.conf_thresholds()
+            rt.det_run = self.det_info_for(rt.spec.url).run
+            rt.manager.thr = self.conf_thresholds(self.det_info_for(rt.spec.url))
 
     def _load_reid(self) -> None:
         self.reid_model = None
@@ -412,7 +424,8 @@ class SentinelCore(QObject):
         else:
             try:
                 self.reid_model = ReIDModel(p, self.pack.reid, self.reid_device)
-                LOG.info("Re-ID véhicules chargée : %s sur %s", p.name, self.reid_device)
+                LOG.info("Re-ID véhicules chargée : %s sur %s · options d'association : %s", p.name,
+                         self.reid_device, self.gallery.assoc.resume())
             except Exception:
                 LOG.exception("Impossible de charger la Re-ID des véhicules")
         p = self.pack.reid_person_path
@@ -421,7 +434,8 @@ class SentinelCore(QObject):
             return
         try:
             self.reid_person_model = ReIDModel(p, self.pack.reid_person, self.reid_device)
-            LOG.info("Re-ID personnes chargée : %s sur %s", p.name, self.reid_device)
+            LOG.info("Re-ID personnes chargée : %s sur %s · options d'association : %s", p.name, self.reid_device,
+                     self.person_gallery.assoc.resume())
         except Exception:
             LOG.exception("Impossible de charger la Re-ID des personnes")
 
@@ -452,14 +466,19 @@ class SentinelCore(QObject):
         LOG.info("Catalogue : %d véhicules connus (dernières %.0f h)", len(ids), self.settings.reid_retention_h)
 
     # ================================================================= réglages
-    def conf_thresholds(self) -> dict[int, float]:
-        s, c = self.settings, (self.det_info.conf if self.det_info else {})
+    def conf_thresholds(self, info=None) -> dict[int, float]:
+        """Seuils de confirmation (paramètres, sinon ceux du détecteur : général ou propre à la caméra)."""
+        info = info or self.det_info
+        s, c = self.settings, (info.conf if info else {})
         return {0: s.conf_personne if s.conf_personne >= 0 else float(c.get("personne", 0.3)),
                 1: s.conf_vehicule if s.conf_vehicule >= 0 else float(c.get("vehicule", 0.4))}
 
     @property
     def conf_detection(self) -> float:
         return min(self.pack.conf_detection, *self.conf_thresholds().values())
+
+    def conf_detection_for(self, rt: SourceRuntime) -> float:
+        return min(self.pack.conf_detection, *self.conf_thresholds(self.det_info_for(rt.spec.url)).values())
 
     @property
     def reid_threshold(self) -> float:
@@ -473,8 +492,72 @@ class SentinelCore(QObject):
             c.append(1)
         return c
 
+    # ----------------------------------------------------------------- modèle par caméra
+    def det_info_for(self, url: str):
+        """Détecteur d'une caméra : le général, sauf en mode « un modèle par caméra » si un autre lui est attribué."""
+        s = self.settings
+        if not s.per_source_models or self.det_info is None:
+            return self.det_info
+        run = (s.source_detectors or {}).get(url, "")
+        if not run or run == self.det_info.run:
+            return self.det_info
+        info = self.pack.detector(run)
+        return info if info.run == run else self.det_info     # run absent du paquet : modèle général
+
+    def source_model_label(self, url: str) -> str:
+        info = self.det_info_for(url)
+        return info.label if info is not None else "—"
+
+    def set_source_detector(self, url: str, run: str) -> None:
+        """Attribue un détecteur à une caméra (run vide = modèle général) et active le mode si besoin."""
+        new = self.settings.copy()
+        d = dict(new.source_detectors or {})
+        if run and (self.det_info is None or run != self.det_info.run):
+            d[url] = run
+            new.per_source_models = True
+        else:
+            d.pop(url, None)
+        new.source_detectors = d
+        self.apply_settings(new)
+
+    def refresh_source_models(self) -> None:
+        """Après un changement de réglage : seuils de chaque source alignés sur SON détecteur, trackers relancés pour
+        les sources qui changent de modèle, détecteurs propres devenus inutiles libérés."""
+        for rt in self.sources.values():
+            info = self.det_info_for(rt.spec.url)
+            if info is None:
+                continue
+            if getattr(rt, "det_run", None) not in (None, info.run):
+                rt.need_tracker_reset = True
+                LOG.info("%s : détecteur %s", rt.spec.name, info.label)
+            rt.det_run = info.run
+            rt.manager.thr = self.conf_thresholds(info)
+        self._prune_det_cache()
+
+    def _prune_det_cache(self) -> None:
+        utiles = {getattr(rt, "det_run", None) for rt in self.sources.values()}
+        with self._det_lock:
+            for run in [r for r in self._det_cache if r not in utiles]:
+                del self._det_cache[run]
+                LOG.info("Détecteur %s libéré (plus utilisé par aucune caméra)", run)
+
     def detector_for(self, rt: SourceRuntime) -> Detector:
-        if self.settings.shared_model or self.detector is None:
+        if self.detector is None:
+            return self.detector
+        info = self.det_info_for(rt.spec.url)
+        if info is not None and info.run != self.det_info.run:       # modèle propre à cette caméra
+            det = self._det_cache.get(info.run)
+            if det is None:
+                with self._det_lock:
+                    det = self._det_cache.get(info.run)
+                    if det is None:
+                        s = self.settings
+                        LOG.info("Chargement du détecteur %s pour %s", info.label, rt.spec.name)
+                        det = Detector(info, s.imgsz or info.imgsz, self.device, s.fp16, s.iou, s.max_det,
+                                       s.direct_inference)
+                        self._det_cache[info.run] = det
+            return det
+        if self.settings.shared_model:
             return self.detector
         if rt.detector is None:
             s, info = self.settings, self.det_info
@@ -518,8 +601,7 @@ class SentinelCore(QObject):
         if changes & (RESET_TRACKERS | {"track_buffer_s"}):
             for rt in self.sources.values():
                 rt.need_tracker_reset = True
-        for rt in self.sources.values():
-            rt.manager.thr = self.conf_thresholds()
+        self.refresh_source_models()               # seuils par source (modèle général ou propre à la caméra)
         self.reid_device = resolve_reid_device(old.reid_device, self.device)
         if ("reid_enabled" in changes and old.reid_enabled and self.reid_model is None) or (
                 changes & RELOAD_REID and self.reid_model is not None and self.reid_model.device != self.reid_device):
@@ -538,8 +620,11 @@ class SentinelCore(QObject):
     def start_source(self, url: str, name: str = "") -> int:
         spec = SourceSpec.from_url(url, name)
         sid = self.db.new_source(self.session_id, spec.name, spec.url, spec.kind)
-        rt = SourceRuntime(sid, spec, self.settings, self.conf_thresholds())
+        info = self.det_info_for(spec.url)
+        rt = SourceRuntime(sid, spec, self.settings, self.conf_thresholds(info))
+        rt.det_run = info.run if info is not None else None
         rt.manager.zones = self.zone_store.get(spec.url)
+        rt.manager.set_alertes(self.alert_store.resolve(spec.url))
 
         def on_state(state: str, msg: str, rt=rt) -> None:
             ancien = rt.state
@@ -581,6 +666,7 @@ class SentinelCore(QObject):
             rt.recorder.close()
         for st in rt.manager.close_all():
             self._close_track(rt, st)
+        self._prune_det_cache()
         LOG.info("Source %d arrêtée : %s", sid, rt.spec.name)
         self.sources_changed.emit()
 
@@ -596,6 +682,12 @@ class SentinelCore(QObject):
             rt.manager.source_name = name
             self.writer.submit(self.db.update_source, sid, nom=name)
             self.sources_changed.emit()
+
+    def reload_alerts(self) -> None:
+        """Éditeur des alertes enregistré : chaque source reprend ses réglages (généraux + propres à la caméra)."""
+        for rt in self.sources.values():
+            rt.manager.set_alertes(self.alert_store.resolve(rt.spec.url))
+        LOG.info("Alertes mises à jour")
 
     def get_zones(self, sid: int) -> SourceZones:
         return self.sources[sid].manager.zones
@@ -655,7 +747,7 @@ class SentinelCore(QObject):
         """Image d'une vue : la partie zoomée seulement, dessinée à la taille de l'écran ; plus, si l'on zoome, la
         vignette de l'image complète pour la mini-carte (rafraîchie ~3 fois/s, c'est assez pour se repérer)."""
         s = self.settings
-        img = render.draw_fitted(frame, items, rt.zones, s, rt.manager.line_counts, max_w, max_h,
+        img = render.draw_fitted(frame, items, rt.zones, s, rt.manager.compteurs(), max_w, max_h,
                                  focus=self.watch.style, region=region)
         vign = None
         zoom = region is not None and tuple(region) != render.PLEIN
@@ -874,7 +966,7 @@ class SentinelCore(QObject):
         if e is None:
             # plus strict que l'association des numéros (fausse mise en relief très visible), et jamais un objet
             # suivi déjà présent sur cette caméra au même moment
-            seuil = self.reid_for(cls)[1].threshold + WATCH_MARGE
+            seuil = self.reid_for(cls)[1].seuil_brut + WATCH_MARGE      # vecteurs bruts (sans centrage)
             e, _sim = self.watch.match_vector(vec, cls, seuil, exclude=self._watched_present(rt, uid))
             if e is not None and self.watch.attach(e, uid) and rt is not None:
                 self._watch_event(rt, e, wall, rt.spec.name, label, rt.sid)
@@ -940,7 +1032,7 @@ class SentinelCore(QObject):
         p = rt.slot.peek()                          # toujours en pleine résolution (l'affichage est réduit à la vue)
         if p is None:
             return None
-        img = render.draw(p.frame, rt.last_overlay, rt.zones, self.settings, None, rt.manager.line_counts,
+        img = render.draw(p.frame, rt.last_overlay, rt.zones, self.settings, None, rt.manager.compteurs(),
                           focus=self.watch.style)
         nom = "".join(c if c.isalnum() else "_" for c in rt.spec.name)
         path = self.captures_dir / f"{nom}_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
@@ -1118,11 +1210,12 @@ class SentinelCore(QObject):
         la liste des dernières personnes avec ce numéro."""
         info = item["info"]
         if vec is not None:
-            ident, _sim = self.person_gallery.match(vec, item["rt_sid"], item["start"], item["end"],
-                                                    exclude=self._gids_present(self.sources.get(item["rt_sid"]),
-                                                                               info["uid"], 0))
+            ident, _sim, marge = self.person_gallery.match_detail(
+                vec, item["rt_sid"], item["start"], item["end"],
+                exclude=self._gids_present(self.sources.get(item["rt_sid"]), info["uid"], 0))
             ident = self.person_gallery.add_or_update(vec, sum(item["weights"]) or 1.0, item["rt_sid"], item["source"],
-                                                      item["start"], item["end"], "", info.get("photo", ""), ident)
+                                                      item["start"], item["end"], "", info.get("photo", ""), ident,
+                                                      marge=marge if ident is not None else None)
             info["gid"] = ident.gid
             e = self.watch.link(uid=info["uid"], gid=ident.gid, cls=0)
             if e is not None:
@@ -1133,13 +1226,14 @@ class SentinelCore(QObject):
         self.writer.submit(lambda: self.person_photo.emit(info))
 
     def finalize_identity(self, item: dict, vec: np.ndarray | None) -> None:
-        ident, sim = (self.gallery.match(vec, item["rt_sid"], item["start"], item["end"],
-                                         exclude=self._gids_present(self.sources.get(item["rt_sid"]),
-                                                                    item["passage_id"], 1))
-                      if vec is not None else (None, 0.0))
+        ident, sim, marge = (self.gallery.match_detail(vec, item["rt_sid"], item["start"], item["end"],
+                                                       exclude=self._gids_present(self.sources.get(item["rt_sid"]),
+                                                                                  item["passage_id"], 1))
+                             if vec is not None else (None, 0.0, -1.0))
         precedents = [{"source": x[1], "debut": x[2], "fin": x[3]} for x in ident.sightings] if ident else []
         ident = self.gallery.add_or_update(vec, sum(item["weights"]) or 1.0, item["rt_sid"], item["source"],
-                                           item["start"], item["end"], item["couleur"], item["photo"], ident)
+                                           item["start"], item["end"], item["couleur"], item["photo"], ident,
+                                           marge=marge if precedents else None)
         deja = {"gid": ident.gid, "precedents": precedents[-10:], "sim": round(sim, 3), "nb": ident.nb_passages} if precedents else None
         pid = item["passage_id"]
         e = self.watch.link(uid=pid, gid=ident.gid, cls=1)
@@ -1180,14 +1274,29 @@ class SentinelCore(QObject):
     def _event(self, rt: SourceRuntime | None, ev: Event, capture: str = "") -> None:
         s = self.settings
         alerte = ev.kind in ALERTES
+        if alerte and ev.kind != "personnalisee":
+            # alertes par défaut : désactivées, gravité fixe, fenêtre et son selon l'éditeur des alertes
+            cfg = (rt.manager.alertes if rt is not None else self.alert_store.resolve("")).reglage(ev.kind)
+            if cfg and not cfg.get("active", True):
+                return
+            if cfg:
+                ev.details = dict(ev.details)
+                ev.details["popup"], ev.details["son"] = bool(cfg.get("popup", True)), bool(cfg.get("son", True))
+                if int(cfg.get("gravite", 0) or 0):
+                    ev.details["gravite"] = int(cfg["gravite"])
         if not capture and ev.frame is not None and alerte and s.snapshot_on_event and s.store_images and rt is not None:
-            img = render.draw(ev.frame, rt.last_overlay, rt.zones, s, None, rt.manager.line_counts,
-                              focus=self.watch.style)
-            if ev.box:
-                x1, y1, x2, y2 = ev.box
-                cv2.rectangle(img, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), (0, 0, 255), 3)
+            # capture dessinée en pleine résolution dans le thread d'écriture, pas dans celui de l'analyse : une
+            # rafale d'alertes ne ralentit plus la vidéo. On fige ici ce qui peut changer à l'image suivante.
             p = self._day_dir() / f"evt_{int(ev.wall * 1000)}_{ev.source_id}.jpg"
-            self.writer.submit(save_jpeg, p, img, 85, thumb_of(p))
+
+            def capturer(frame=ev.frame, items=rt.last_overlay, zones=rt.zones, compteurs=rt.manager.compteurs(),
+                         box=ev.box, p=p):
+                img = render.draw(frame, items, zones, s, None, compteurs, focus=self.watch.style)
+                if box:
+                    x1, y1, x2, y2 = box
+                    cv2.rectangle(img, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), (0, 0, 255), 3)
+                save_jpeg(p, img, 85, thumb_of(p))
+            self.writer.submit(capturer)
             capture = str(p)
         row = {"session_id": self.session_id, "source_id": ev.source_id, "source_nom": ev.source_name,
                "horodatage": ev.wall, "type": ev.kind, "regle": ev.rule, "objet_type": ev.obj_type, "objet_id": ev.obj_id,
@@ -1195,7 +1304,8 @@ class SentinelCore(QObject):
 
         def inserer(row=row, alerte=alerte):
             eid = self.db.insert_event(row)
-            self.event_added.emit({**row, "id": eid, "alerte": alerte, "acquitte": 0})
+            self.event_added.emit({**row, "id": eid, "alerte": alerte, "acquitte": 0,
+                                   "popup": ev.details.get("popup"), "son": ev.details.get("son")})
         self.writer.submit(inserer)
 
     def _person_photo(self, rt: SourceRuntime, st: TrackState) -> None:
@@ -1248,10 +1358,13 @@ class SentinelCore(QObject):
                  "ejectees": rt.slot.dropped, "produites": rt.slot.produced, "latences": lat,
                  "personnes": p, "vehicules": v, "uniques": list(rt.manager.unique),
                  "lignes": {k: {s: list(c) for s, c in v2.items()} for k, v2 in rt.manager.line_counts.items()},
+                 "zones": {k: {s: list(c) for s, c in v2.items()} for k, v2 in list(rt.manager.zone_counts.items())},
                  "duree_moy_personnes": float(np.mean(rt.manager.person_durations)) if rt.manager.person_durations else 0.0,
                  "duree_moy_vehicules": float(np.mean(rt.manager.vehicle_durations)) if rt.manager.vehicle_durations else 0.0,
                  "resolution": (rt.capture.width, rt.capture.height) if rt.capture else (0, 0),
-                 "enregistrement": rt.recorder is not None, "trackers": {k: t.type for k, t in rt.trackers.items()}}
+                 "enregistrement": rt.recorder is not None, "trackers": {k: t.type for k, t in rt.trackers.items()},
+                 "modele": self.source_model_label(rt.spec.url),
+                 "modele_propre": getattr(rt, "det_run", None) not in (None, self.det_info.run if self.det_info else None)}
             data["sources"][sid] = d
             if self._tick_n % 5 == 0:
                 b = lat.get("bout_en_bout", (0.0, 0.0))
@@ -1281,6 +1394,22 @@ class SentinelCore(QObject):
         if rt is not None:
             (rt.manager.heat if kind == "pers" else rt.manager.heat_veh)[:] = 0
 
+    def reset_compteurs(self, sid: int) -> None:
+        """Remet à zéro les compteurs des lignes et des zones d'une source (outil « Zones et lignes »)."""
+        rt = self.sources.get(sid)
+        if rt is not None:
+            rt.manager.reset_compteurs()
+
+    def journal_passages(self, sid: int) -> list:
+        """Passages horodatés des lignes et zones : [(wall, "ligne" | "zone", nom, sens, cls)]."""
+        rt = self.sources.get(sid)
+        if rt is None:
+            return []
+        try:
+            return list(rt.manager.journal_passages)
+        except RuntimeError:                       # modifiée pendant la copie : une autre fois
+            return []
+
     # ================================================================= fin
     def purge_all(self) -> None:
         self.purge(history=True, watch=True, files=False)
@@ -1309,7 +1438,7 @@ class SentinelCore(QObject):
             for rt in list(self.sources.values()):
                 m = rt.manager
                 m.unique = [0, 0]
-                m.line_counts.clear()
+                m.reset_compteurs()
                 m.person_durations.clear()
                 m.vehicle_durations.clear()
                 m.heat[:] = 0

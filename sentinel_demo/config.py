@@ -64,6 +64,8 @@ class Settings:
     detect_personnes: bool = True
     detect_vehicules: bool = True
     shared_model: bool = True         # un seul modèle pour toutes les sources
+    per_source_models: bool = False   # mode « un modèle par caméra » : chaque source peut avoir son propre détecteur
+    source_detectors: dict = field(default_factory=dict)   # adresse de la source -> run du détecteur (vide = général)
     # --- matériel et performances
     reid_device: str = "auto"         # ré-identification : auto (= appareil de la détection) / cpu / cuda:N
     cpu_threads: int = 0              # threads de calcul PyTorch sur processeur (0 = automatique)
@@ -76,7 +78,7 @@ class Settings:
     hw_decode: bool = False           # décodage vidéo par la carte graphique (FFmpeg / OpenCV), si disponible
     direct_inference: bool = True     # inférence sans la surcouche Ultralytics (vérifiée contre elle au démarrage)
     replay_fps: int = 15              # images/s gardées pour la relecture et les extraits (0 = toutes)
-    profile: str = ""                 # dernier profil choisi au démarrage (rapide / equilibre / precis / perso)
+    profile: str = ""                 # dernier profil choisi au démarrage (rapide / equilibre / precis / maximal / perso)
     # --- tracker
     tracker: str = "retenu"
     track_buffer_s: float = -1.0      # durée pendant laquelle une piste perdue peut être retrouvée (s) ;
@@ -197,3 +199,5 @@ RELOAD_DETECTOR = {"detector_run", "imgsz", "device", "fp16", "iou", "max_det", 
 # Paramètres dont la modification impose de recharger la Re-ID
 RELOAD_REID = {"device", "reid_device"}
 RESET_TRACKERS = {"tracker", "gmc", "detector_run"}
+# Paramètres du mode « un modèle par caméra » : seules les sources concernées changent de détecteur
+RELOAD_SOURCE_MODELS = {"per_source_models", "source_detectors"}

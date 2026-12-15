@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .alerts import AlertEngine, ResolvedAlerts
 from .colors import dominant_color
 from .zones import SourceZones, point_in_poly, segment_crossing, to_px
 
@@ -61,6 +62,7 @@ class TrackState:
     lines: list = field(default_factory=list)                            # [(nom, sens, wall)]
     lines_done: set = field(default_factory=set)
     zones_inside: dict = field(default_factory=dict)                     # nom -> heure d'entrée
+    zones_comptees: set = field(default_factory=set)                     # zones dont l'entrée a été comptée
     fired: set = field(default_factory=set)
     color: tuple | None = None                                           # (nom, bgr)
     passage_id: str = ""
@@ -157,6 +159,10 @@ class TrackManager:
         self.zones = SourceZones()
         self.states: dict[tuple[int, int], TrackState] = {}
         self.line_counts: dict[str, dict[str, list[int]]] = {}    # ligne -> {"A→B": [pers, veh], "B→A": [...]}
+        # zone -> {"ici": [pers, veh] maintenant, "entrees", "sorties", "duree" (s cumulées, sorties), "pic"}
+        self.zone_counts: dict[str, dict[str, list]] = {}
+        # passages horodatés (outil « Zones et lignes ») : (wall, "ligne" | "zone", nom, "A→B" | "B→A" | "entrée", cls)
+        self.journal_passages: deque = deque(maxlen=20000)
         self.unique = [0, 0]
         self.person_durations: deque = deque(maxlen=500)
         self.heat = np.zeros((36, 64), np.float32)          # densité des personnes (pieds)
@@ -166,6 +172,13 @@ class TrackManager:
         self.frame_size = (0, 0)
         self.person_reid = False          # modèle Re-ID des personnes disponible et activé (mis à jour par le cœur)
         self.buffer_s = 2.0               # mémoire effective du tracker (s), fixée à la création des trackers
+        self.alertes = ResolvedAlerts({}, [])   # alertes par défaut et personnalisées de cette caméra (cœur)
+        self.engine = AlertEngine(self.alertes)
+
+    def set_alertes(self, resolved: ResolvedAlerts) -> None:
+        """Nouveaux réglages d'alertes (éditeur des alertes) : pris en compte à l'image suivante."""
+        self.alertes = resolved
+        self.engine = AlertEngine(resolved)
 
     # --------------------------------------------------------------- utilitaires
     def _cool(self, key: str, wall: float, delay: float = 60.0) -> bool:
@@ -256,9 +269,13 @@ class TrackManager:
         H, W = frame.shape[:2]
         self.frame_size = (W, H)
         boxes_all = np.array([o.box for o in obs], np.float32).reshape(-1, 4)
-        lignes = [(l, to_px([l.p1, l.p2], W, H)) for l in self.zones.lines]
-        zones = [(z, to_px(z.points, W, H)) for z in self.zones.zones if z.kind != "roi" and len(z.points) >= 3]
+        lignes = [(l, to_px([l.p1, l.p2], W, H)) for l in self.zones.lines if l.active]
+        zones = [(z, to_px(z.points, W, H)) for z in self.zones.zones
+                 if z.kind != "roi" and z.active and len(z.points) >= 3]
         dans_zone_personnes: dict[str, int] = {}
+        ici: dict[str, list[int]] = {z.name: [0, 0] for z, _ in zones}
+        al = self.alertes
+        vus: list[TrackState] = []
 
         for o in obs:
             key = (o.cls, o.tid)
@@ -267,6 +284,7 @@ class TrackManager:
                 st = TrackState(self.source_id, o.tid, o.cls, wall, mono, wall, mono)
                 self.states[key] = st
             prev = st.traj[-1] if st.traj else None
+            vus.append(st)
             st.box = o.box
             st.n += 1
             st.last_wall, st.last_mono = wall, mono
@@ -314,16 +332,17 @@ class TrackManager:
             # lignes de comptage
             if prev is not None and st.n >= 2:
                 for l, (a, b) in lignes:
-                    if l.name in st.lines_done:
+                    if l.name in st.lines_done or o.cls not in l.classes:
                         continue
                     sens = segment_crossing((prev[3], prev[4]), (bx, by), a, b)
-                    if sens:
+                    if sens and (l.sens == "deux" or (l.sens == "AB") == (sens > 0)):
                         lab = "A→B" if sens > 0 else "B→A"
                         st.lines_done.add(l.name)
                         st.lines.append((l.name, lab, wall))
                         c = self.line_counts.setdefault(l.name, {"A→B": [0, 0], "B→A": [0, 0]})
                         c[lab][o.cls] += 1
-                        if st.confirmed:
+                        self.journal_passages.append((wall, "ligne", l.name, lab, o.cls))
+                        if st.confirmed and l.evenement:
                             d = {"sens": lab, "total": c[lab][0] + c[lab][1]}
                             v = st.speed_px_s()
                             if self.zones.m_per_px > 0 and v > 0:
@@ -344,41 +363,67 @@ class TrackManager:
                 if o.cls not in z.classes:
                     continue
                 dedans = point_in_poly((bx, by), poly)
+                zc = self.zone_counts.setdefault(z.name, {"ici": [0, 0], "entrees": [0, 0], "sorties": [0, 0],
+                                                          "duree": [0.0, 0.0], "pic": [0, 0]})
                 if dedans:
                     st.zones_inside.setdefault(z.name, wall)
                     if o.cls == PERSONNE and st.confirmed:
                         dans_zone_personnes[z.name] = dans_zone_personnes.get(z.name, 0) + 1
+                    if st.confirmed:
+                        ici[z.name][o.cls] += 1
+                        if z.name not in st.zones_comptees:
+                            st.zones_comptees.add(z.name)
+                            zc["entrees"][o.cls] += 1
+                            self.journal_passages.append((wall, "zone", z.name, "entrée", o.cls))
                 else:
-                    st.zones_inside.pop(z.name, None)
+                    entree = st.zones_inside.pop(z.name, None)
+                    if z.name in st.zones_comptees:
+                        st.zones_comptees.discard(z.name)
+                        zc["sorties"][o.cls] += 1
+                        if entree is not None:
+                            zc["duree"][o.cls] += wall - entree
                     continue
                 if not st.confirmed:
                     continue
                 cle = f"{z.kind}:{z.name}"
-                if z.kind == "interdite" and cle not in st.fired:
+                if z.kind == "interdite" and cle not in st.fired and al.actif("intrusion"):
                     st.fired.add(cle)
                     self._event(out, wall, "intrusion", z.name, st, {"zone": z.name}, frame)
-                elif z.kind == "stationnement" and o.cls == VEHICULE and st.stationary_since:
+                elif z.kind == "stationnement" and o.cls == VEHICULE and st.stationary_since and al.actif("stationnement"):
                     self._duree_alerte(out, wall, "stationnement", z.name, st, cle, wall - st.stationary_since,
                                        z.seuil, frame)
-                elif z.kind == "maraudage" and o.cls == PERSONNE:
+                elif z.kind == "maraudage" and o.cls == PERSONNE and al.actif("maraudage"):
                     self._duree_alerte(out, wall, "maraudage", z.name, st, cle, wall - st.zones_inside[z.name],
                                        z.seuil, frame)
 
             # règles globales (sans zone)
             if st.confirmed and st.stationary_since:
-                if o.cls == VEHICULE:
+                if o.cls == VEHICULE and al.actif("stationnement"):
                     self._duree_alerte(out, wall, "stationnement", "véhicule immobile", st, "immobile",
-                                       wall - st.stationary_since, self.s.stationary_s, frame)
-                if o.cls == PERSONNE:
+                                       wall - st.stationary_since, al.seuil("stationnement", self.s.stationary_s),
+                                       frame)
+                if o.cls == PERSONNE and al.actif("maraudage"):
                     self._duree_alerte(out, wall, "maraudage", "personne immobile", st, "maraudage",
-                                       wall - st.stationary_since, self.s.loiter_s, frame)
+                                       wall - st.stationary_since, al.seuil("maraudage", self.s.loiter_s), frame)
+
+        for nom, n in ici.items():
+            zc = self.zone_counts.get(nom)
+            if zc is not None:
+                zc["ici"] = n
+                zc["pic"] = [max(zc["pic"][0], n[0]), max(zc["pic"][1], n[1])]
 
         # affluence
-        for z, _ in zones:
-            if z.kind == "affluence":
-                self._affluence(out, wall, z.name, f"aff:{z.name}", dans_zone_personnes.get(z.name, 0), z.seuil, frame)
-        presentes, _ = self.counts_present(mono)
-        self._affluence(out, wall, "toute l'image", "aff:global", presentes, self.s.crowd_n, frame)
+        if al.actif("affluence"):
+            for z, _ in zones:
+                if z.kind == "affluence":
+                    self._affluence(out, wall, z.name, f"aff:{z.name}", dans_zone_personnes.get(z.name, 0), z.seuil,
+                                    frame)
+            presentes, _ = self.counts_present(mono)
+            self._affluence(out, wall, "toute l'image", "aff:global", presentes, al.seuil("affluence", self.s.crowd_n),
+                            frame)
+
+        # alertes personnalisées (éditeur des alertes : règles générales et de cette caméra)
+        self.engine.evaluate(self, vus, wall, frame, W, H, out)
 
         # pistes perdues depuis plus que la mémoire du tracker -> clôture
         for key in [k for k, st in self.states.items() if mono - st.last_mono > max(self.buffer_s, 0.5) + 0.5]:
@@ -430,6 +475,21 @@ class TrackManager:
     def reset_tracks(self) -> list[TrackState]:
         """Changement de tracker / de modèle, ou vidéo qui reboucle : les pistes en cours sont clôturées."""
         return self.close_all()
+
+    def compteurs(self) -> dict:
+        """Compteurs des lignes + des zones (clés « zone:<nom> ») pour le dessin sur la vidéo et le retour arrière."""
+        d = dict(self.line_counts)
+        for nom, c in list(self.zone_counts.items()):
+            d[f"zone:{nom}"] = {"ici": list(c["ici"]), "entrees": list(c["entrees"])}
+        return d
+
+    def reset_compteurs(self) -> None:
+        self.line_counts.clear()
+        self.zone_counts.clear()
+        self.journal_passages.clear()
+        for st in self.states.values():
+            st.lines_done.clear()
+            st.zones_comptees.clear()
 
     def overlay(self, mono: float, wall: float) -> list[dict]:
         items = []

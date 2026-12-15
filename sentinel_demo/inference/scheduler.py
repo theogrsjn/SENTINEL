@@ -19,10 +19,12 @@ LOG = logging.getLogger("sentinel.scheduler")
 
 
 class DetectionJob:
-    __slots__ = ("detector", "frame", "conf", "classes", "done", "result", "error", "t_submit", "t_start", "t_end")
+    __slots__ = ("detector", "frame", "conf", "classes", "done", "result", "error", "t_submit", "t_start", "t_end",
+                 "prep", "prep_ms")
 
     def __init__(self, detector, frame: np.ndarray, conf: float, classes: list[int]):
         self.detector, self.frame, self.conf, self.classes = detector, frame, conf, tuple(classes)
+        self.prep, self.prep_ms = None, 0.0            # image déjà préparée par le thread de la source
         self.done = threading.Event()
         self.result = None
         self.error: BaseException | None = None
@@ -58,6 +60,16 @@ class DetectionScheduler:
 
     def submit(self, detector, frame: np.ndarray, conf: float, classes: list[int]) -> DetectionJob:
         job = DetectionJob(detector, frame, conf, classes)
+        # préparation de l'image (processeur) ICI, dans le thread de la source, avant d'entrer dans la file : le
+        # thread de la carte graphique n'a plus qu'à envoyer l'image et lancer le réseau
+        prep = getattr(detector, "prepare", None)
+        if prep is not None:
+            t = time.perf_counter()
+            try:
+                job.prep = prep(frame)
+            except Exception:                              # noqa: BLE001 - le détecteur préparera lui-même
+                job.prep = None
+            job.prep_ms = (time.perf_counter() - t) * 1000
         with self._cond:
             if self._stop:
                 job.error = RuntimeError("ordonnanceur arrêté")
@@ -109,8 +121,11 @@ class DetectionScheduler:
                 j.t_start = t0
             try:
                 det = lot[0].detector
-                res = det.predict_batch([j.frame for j in lot], lot[0].conf, list(lot[0].classes))
+                res = det.predict_batch([j.frame for j in lot], lot[0].conf, list(lot[0].classes),
+                                        [j.prep for j in lot])
                 for j, r in zip(lot, res):
+                    if j.prep is not None and isinstance(r[1], dict):   # durée de préparation : comptée à part
+                        r[1]["pretraitement"] = r[1].get("pretraitement", 0.0) + j.prep_ms
                     j.result = r
             except BaseException as e:                     # noqa: BLE001 - rendu à chaque source
                 if len(lot) > 1:
@@ -128,5 +143,5 @@ class DetectionScheduler:
             self.images += len(lot)
             for j in lot:
                 j.t_end = t1
-                j.frame = None                             # libère l'image au plus tôt
+                j.frame = j.prep = None                    # libère les images au plus tôt
                 j.done.set()

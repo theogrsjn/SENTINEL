@@ -8,6 +8,10 @@ Au lancement :
   4. démarre l'application, qui télécharge à son tour le paquet de modèles puis les vidéos de démo à la demande.
 Sans réseau, la dernière version installée démarre directement.
 
+Le lanceur se met lui-même à jour : si l'index annonce un lanceur plus récent (clé « lanceur », écrite par
+serveur_fichiers/publier.py à partir de VERSION_LANCEUR), il le télécharge à côté de lui, prend sa place (un exe en
+cours d'exécution peut être renommé sous Windows) et le relance. Plus besoin de redistribuer l'exe.
+
 Options (transmises à l'application) : --pack, --url, --data, --reset ; variables SENTINEL_SERVEUR, SENTINEL_RACINE."""
 from __future__ import annotations
 
@@ -24,6 +28,8 @@ from sentinel_demo.utils.distant import (TelechargementAnnule, lire_index, racin
 
 TITRE = "Sentinel Vision"
 NOM_EXE = "SentinelVision.exe"
+VERSION_LANCEUR = "2"      # à augmenter à chaque modification du lanceur (lue par serveur_fichiers/publier.py)
+ENV_DEJA_MAJ = "SENTINEL_LANCEUR_MAJ"     # posée sur le lanceur relancé après mise à jour : pas de 2e tentative
 
 
 def _cle_version(v: str) -> tuple:
@@ -212,14 +218,77 @@ class Fenetre:
         self.etat.update(msg=t, detail="", fin=True)
 
 
-def installer(racine: Path, fen: Fenetre | None) -> tuple[Path | None, str]:
-    """Renvoie (exe de l'application à lancer, message d'erreur)."""
+def _exe_lanceur() -> Path | None:
+    """Chemin du lanceur en cours d'exécution (exe PyInstaller seulement ; None depuis les sources)."""
+    return Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+
+
+def nettoyer_anciens_lanceurs() -> None:
+    """Anciennes versions laissées par une mise à jour (SentinelVision.exe.ancien) : supprimées dès que possible."""
+    exe = _exe_lanceur()
+    if exe is None:
+        return
+    for p in exe.parent.glob(exe.name + ".*"):
+        if p.suffix in (".ancien", ".part") or p.name.endswith(".nouveau.exe"):
+            try:
+                p.unlink()
+            except OSError:
+                pass                                   # encore utilisé (l'ancien processus se ferme) : au prochain lancement
+
+
+def mettre_a_jour_lanceur(index: dict | None, base: str, fen: Fenetre | None) -> bool:
+    """True si un nouveau lanceur a été installé et démarré (ce processus doit alors se fermer).
+    Toute erreur (hors ligne, dossier en lecture seule, antivirus…) laisse simplement tourner la version actuelle."""
+    exe = _exe_lanceur()
+    info = (index or {}).get("lanceur") or {}
+    voulue = str(info.get("version") or "")
+    if exe is None or not voulue or os.environ.get(ENV_DEJA_MAJ):
+        return False
+    try:
+        if _cle_version(voulue) <= _cle_version(VERSION_LANCEUR):
+            return False
+    except TypeError:                                  # numéros de version incomparables
+        return False
+    nouveau = exe.with_name(exe.name + ".nouveau.exe")
+    ancien = exe.with_name(exe.name + ".ancien")
+    try:
+        if fen:
+            fen.texte("Mise à jour du lanceur…", f"version {voulue}")
+        telecharger(url_de(base, info["fichier"]), nouveau, info.get("sha256", ""), int(info.get("taille") or 0),
+                    fen.avance if fen else None, (lambda: fen.annule) if fen else None)
+        if ancien.exists():
+            ancien.unlink()
+        os.replace(exe, ancien)                        # l'exe en cours d'exécution peut être renommé…
+        try:
+            os.replace(nouveau, exe)                   # …et le nouveau prend son nom
+        except OSError:
+            os.replace(ancien, exe)                    # échec : on remet l'ancien en place
+            raise
+        subprocess.Popen([str(exe), *sys.argv[1:]], cwd=str(exe.parent), env=dict(os.environ, **{ENV_DEJA_MAJ: "1"}),
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        return True
+    except TelechargementAnnule:
+        return False
+    except Exception:                                  # noqa: BLE001 - la version actuelle continue
+        try:
+            nouveau.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+_PAS_LU = object()
+
+
+def installer(racine: Path, fen: Fenetre | None, index=_PAS_LU) -> tuple[Path | None, str]:
+    """Renvoie (exe de l'application à lancer, message d'erreur). index : index.json déjà lu (sinon lu ici)."""
     dossier_app = racine / "application"
     for d in ("application", "paquets", "donnees", "telechargements"):
         (racine / d).mkdir(parents=True, exist_ok=True)
     installees = versions_installees(dossier_app)
     base = serveur()
-    index = lire_index(base)
+    if index is _PAS_LU:
+        index = lire_index(base)
     info = (index or {}).get("application") or {}
     voulue = str(info.get("version") or "")
     if not voulue or voulue in installees:            # hors ligne, ou déjà à jour
@@ -272,7 +341,14 @@ def main() -> int:
     resultat: dict = {}
 
     def travail():
-        exe, err = installer(racine, fen)
+        nettoyer_anciens_lanceurs()
+        index = lire_index(serveur())
+        if mettre_a_jour_lanceur(index, serveur(), fen):
+            resultat["exe"] = "lanceur mis à jour"
+            fen.terminer("Lanceur mis à jour : redémarrage…")
+            fen.etat["fermer"] = 600
+            return
+        exe, err = installer(racine, fen, index)
         resultat.update(exe=exe, err=err)
         if exe is not None:
             fen.terminer("Démarrage de Sentinel Vision…")

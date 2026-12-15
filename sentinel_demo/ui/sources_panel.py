@@ -1,11 +1,18 @@
 """Bloc « Sources » : récapitulatif compact de chaque source, hauteur ajustée automatiquement à la liste."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
+from .icons import icon
+from .style import current
 from .widgets import ETATS
+
+
+def _rgba(hexa: str, alpha: int) -> str:
+    h = hexa.lstrip("#")
+    return f"rgba({int(h[0:2], 16)}, {int(h[2:4], 16)}, {int(h[4:6], 16)}, {alpha})"
 
 
 class _SourceRow(QFrame):
@@ -23,7 +30,7 @@ class _SourceRow(QFrame):
         lay.setContentsMargins(10, 6, 6, 6)
         lay.setSpacing(2)
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setSpacing(8)
         self.dot = QLabel("●")
         self.name = QLabel()
         self.name.setObjectName("rowTitle")
@@ -32,13 +39,20 @@ class _SourceRow(QFrame):
         top.addWidget(self.dot)
         top.addWidget(self.name, 1)
         top.addWidget(self.state)
-        self.b_pause = self._btn("❚❚", "Pause / reprise de l'analyse",
+        top.addSpacing(4)
+        gris = current("muted")
+        self._ic = {n: icon(n, gris, 16) for n in ("pause", "play", "zones", "close")}
+        self._pause_affiche = None
+        self.b_pause = self._btn("pause", "Mettre en pause l'analyse",
                                  lambda: panel.pause_requested.emit(sid, not panel._paused.get(sid, False)))
-        self.b_zones = self._btn("⌖", "Zones et lignes", lambda: panel.zones_requested.emit(sid))
-        self.b_del = self._btn("✕", "Retirer la source", lambda: panel.remove_requested.emit(sid))
+        self.b_zones = self._btn("zones", "Zones et lignes", lambda: panel.zones_requested.emit(sid))
+        self.b_del = self._btn("close", "Retirer la source", lambda: panel.remove_requested.emit(sid))
         self.b_del.setObjectName("rowBtnDanger")
+        actions = QHBoxLayout()
+        actions.setSpacing(2)
         for b in (self.b_pause, self.b_zones, self.b_del):
-            top.addWidget(b)
+            actions.addWidget(b)
+        top.addLayout(actions)
         lay.addLayout(top)
         self.l1 = QLabel()
         self.l2 = QLabel()
@@ -48,10 +62,12 @@ class _SourceRow(QFrame):
         for w in (self.dot, self.name, self.state, self.l1, self.l2):
             w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-    def _btn(self, txt: str, tip: str, slot) -> QToolButton:
+    def _btn(self, nom: str, tip: str, slot) -> QToolButton:
         b = QToolButton()
         b.setObjectName("rowBtn")
-        b.setText(txt)
+        b.setIcon(self._ic[nom])
+        b.setIconSize(QSize(16, 16))
+        b.setFixedSize(28, 28)
         b.setToolTip(tip)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(slot)
@@ -61,13 +77,18 @@ class _SourceRow(QFrame):
         etat = "pause" if m["pause"] else m["etat"]
         txt, col = ETATS.get(etat, (etat, "#8b949e"))
         self.dot.setStyleSheet(f"color: {col};")
-        self.state.setText(txt + ("  ⏺ REC" if m.get("enregistrement") else ""))
-        self.state.setStyleSheet(f"color: {col};")
+        self.state.setText(txt + ("  ·  ⏺ REC" if m.get("enregistrement") else ""))
+        self.state.setStyleSheet(f"color: {col}; background: {_rgba(col, 38)};")   # pastille teintée
         self.name.setText(m["nom"])
-        self.b_pause.setText("▶" if m["pause"] else "❚❚")
+        if self._pause_affiche != bool(m["pause"]):
+            self._pause_affiche = bool(m["pause"])
+            self.b_pause.setIcon(self._ic["play" if m["pause"] else "pause"])
+            self.b_pause.setToolTip("Reprendre l'analyse" if m["pause"] else "Mettre en pause l'analyse")
         w, h = m["resolution"]
         lat = (m.get("latences") or {}).get("bout_en_bout", (None, None))[0]
         p1 = [m["type"]] + ([f"{w}×{h}"] if w else []) + ([f"{lat:.0f} ms"] if lat else [])
+        if m.get("modele_propre"):                  # mode « un modèle par caméra » : détecteur propre à la source
+            p1.append(str(m.get("modele", "")).split("(")[-1].rstrip(")") or "modèle propre")
         self.l1.setText(" · ".join(p1))
         drop = 100 * m["drop"]
         dcol = "#d29922" if drop > 50 else None
@@ -99,6 +120,8 @@ class SourcesPanel(QWidget):
     remove_requested = Signal(int)
     pause_requested = Signal(int, bool)
     zones_requested = Signal(int)
+    alerts_requested = Signal(int)
+    model_requested = Signal(int)
     rename_requested = Signal(int, str)
     selected = Signal(int)
     add_requested = Signal()
@@ -207,6 +230,8 @@ class SourcesPanel(QWidget):
         m = QMenu(self)
         m.addAction("Reprendre l'analyse" if paused else "Mettre en pause", lambda: self.pause_requested.emit(sid, not paused))
         m.addAction("Zones et lignes…", lambda: self.zones_requested.emit(sid))
+        m.addAction("Alertes de cette caméra…", lambda: self.alerts_requested.emit(sid))
+        m.addAction("Modèle de détection…", lambda: self.model_requested.emit(sid))
         m.addSeparator()
         m.addAction("Capture d'écran", lambda: self.snapshot_requested.emit(sid))
         m.addAction("Démarrer / arrêter l'enregistrement", lambda: self.record_requested.emit(sid))
